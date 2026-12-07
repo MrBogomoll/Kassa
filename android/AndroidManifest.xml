@@ -15,7 +15,7 @@
             <data android:mimeType="application/vnd.android.package-archive" />
         </intent>
     </queries>
-    <application android:label="Список Ниггадяев"
+    <application android:label="Касса"
         android:icon="@drawable/kassa"
         android:roundIcon="@drawable/kassa"
         android:allowBackup="false"

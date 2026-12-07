@@ -31,7 +31,7 @@ internal static class InstallRegistration
             if (ProductValue(name) is int stored) return stored != 0;
             string path = ShortcutPath(desktop);
             return (File.Exists(path) && SamePath(ShortcutTarget(path), application)) ||
-                (LegacyShortcut(path) is string legacy && SamePath(ShortcutTarget(legacy), application));
+                LegacyShortcuts(path).Any(legacy => SamePath(ShortcutTarget(legacy), application));
         }
         return new(directory, Preference(DesktopPreference, true), Preference(StartMenuPreference, false));
     }
@@ -124,19 +124,21 @@ internal static class InstallRegistration
         return Path.Combine(folder, Product + ".lnk");
     }
 
-    private static string? LegacyShortcut(string desired)
+    private static string[] LegacyShortcuts(string desired)
     {
         string folder = Path.GetDirectoryName(desired)!;
-        if (!Directory.Exists(folder)) return null;
-        return Directory.EnumerateFiles(folder, LegacyLink)
-            .FirstOrDefault(candidate => Path.GetFileName(candidate) == LegacyLink);
+        if (!Directory.Exists(folder)) return [];
+        return Directory.GetFiles(folder, LegacyLink, new EnumerationOptions
+        {
+            MatchCasing = MatchCasing.CaseInsensitive,
+            AttributesToSkip = 0
+        });
     }
 
     private static void SetShortcut(bool desktop, bool enabled, string application, string? previous, Stack<Action> undo)
     {
         string path = ShortcutPath(desktop);
-        // An in-place overwrite on Windows preserves the old shortcut's display spelling.
-        if (LegacyShortcut(path) is string legacy)
+        foreach (string legacy in LegacyShortcuts(path))
         {
             string? target = ShortcutTarget(legacy);
             if (SamePath(target, application) || SamePath(target, previous))

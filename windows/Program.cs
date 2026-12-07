@@ -41,7 +41,7 @@ internal sealed class KassaWindow : Form
         _syncFile = new PathPreference(Path.Combine(_profile, "sync-link.txt"));
         _sourceFolder = new PathPreference(_updates.SourceSetting);
         Icon = new Icon(typeof(KassaWindow), "fox.ico");
-        Text = "Список Ниггадяев";
+        Text = "Касса";
         MinimumSize = new Size(420, 520);
         Size = new Size(1320, 900);
         StartPosition = FormStartPosition.CenterScreen;

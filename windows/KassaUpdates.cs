@@ -8,8 +8,8 @@ using Microsoft.Win32;
 internal sealed partial class KassaUpdates(string profile)
 {
     private const long MaximumSetupBytes = 512 * 1024 * 1024;
-    private const string SetupProduct = "Список Ниггадяев";
-    private const string SetupDescription = "Установщик «Список Ниггадяев»";
+    private const string LegacyProduct = "Список Ниггадяев";
+    private const string FormerSetupDescription = "Установщик «Список Ниггадяев»";
     private const string LegacySetupDescription = "Установщик списка ниггадяев";
     private static readonly Guid DownloadsId = new("374DE290-123F-4565-9164-39C4925E467B");
     private static readonly Regex SetupName = new(
@@ -83,7 +83,7 @@ internal sealed partial class KassaUpdates(string profile)
 
             var choice = MessageBox.Show(owner,
                 $"Найдена версия {setup.DisplayVersion}.\n{setup.Path}\n\nУстановить обновление и перезапустить приложение?",
-                "Обновление «Список Ниггадяев»", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+                "Обновление «Касса»", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (choice != DialogResult.Yes) return new UpdateResult("cancelled", setup.DisplayVersion);
 
             StartInstaller(stagedFile);
@@ -172,9 +172,12 @@ internal sealed partial class KassaUpdates(string profile)
     private static bool MatchesProduct(string path, Version version)
     {
         var info = FileVersionInfo.GetVersionInfo(path);
-        return String.Equals(info.ProductName, SetupProduct, StringComparison.OrdinalIgnoreCase) &&
-            (String.Equals(info.FileDescription, SetupDescription, StringComparison.OrdinalIgnoreCase) ||
-             String.Equals(info.FileDescription, LegacySetupDescription, StringComparison.OrdinalIgnoreCase)) &&
+        var matchesIdentity = (String.Equals(info.ProductName, "Касса", StringComparison.OrdinalIgnoreCase) &&
+                               String.Equals(info.FileDescription, "Установщик «Касса»", StringComparison.OrdinalIgnoreCase)) ||
+            (String.Equals(info.ProductName, LegacyProduct, StringComparison.OrdinalIgnoreCase) &&
+             (String.Equals(info.FileDescription, FormerSetupDescription, StringComparison.OrdinalIgnoreCase) ||
+              String.Equals(info.FileDescription, LegacySetupDescription, StringComparison.OrdinalIgnoreCase)));
+        return matchesIdentity &&
             info.FileMajorPart == version.Major && info.FileMinorPart == version.Minor &&
             info.FileBuildPart == version.Build && info.FilePrivatePart == version.Revision;
     }

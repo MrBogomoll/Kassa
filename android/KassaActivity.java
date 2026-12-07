@@ -134,7 +134,7 @@ public final class KassaActivity extends Activity {
                         throw new IOException("Копия превышает 16 МБ.");
                     }
                     Intent picker = documentPicker(Intent.ACTION_CREATE_DOCUMENT, "application/json");
-                    picker.putExtra(Intent.EXTRA_TITLE, request.optString("filename", "Список Ниггадяев.json")
+                    picker.putExtra(Intent.EXTRA_TITLE, request.optString("filename", "Касса.json")
                             .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
                     pendingId = id;
                     startActivityForResult(picker, EXPORT);

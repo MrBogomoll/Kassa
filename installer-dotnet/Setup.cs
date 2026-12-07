@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 internal static class Setup
 {
-    internal const string Product = "Список Ниггадяев";
+    internal const string Product = "Касса";
     private const string Installer = "Установщик «" + Product + "»";
     private const string RuntimeKey = @"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string Marker = ".kassa-install";

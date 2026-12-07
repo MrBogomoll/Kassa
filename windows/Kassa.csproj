@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Kassa</AssemblyName>
     <ApplicationIcon>../assets/fox.ico</ApplicationIcon>
-    <Product>Список Ниггадяев</Product>
+    <Product>Касса</Product>
     <Version>0.1.0</Version>
     <AssemblyVersion>0.1.0.0</AssemblyVersion>
     <FileVersion>0.1.0.0</FileVersion>
