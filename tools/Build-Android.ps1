@@ -5,7 +5,8 @@ param(
     [Parameter(Mandatory)][string]$KeyStore,
     [Parameter(Mandatory)][string]$PasswordFile,
     [Parameter(Mandatory)][string]$Output,
-    [string]$Alias = "kassa"
+    [string]$Alias = "kassa",
+    [string]$YandexClientId = $env:KASSA_YANDEX_CLIENT_ID
 )
 $ErrorActionPreference = 'Stop'
 $app = Split-Path -Parent $PSScriptRoot
@@ -16,41 +17,57 @@ New-Item -ItemType Directory -Path $buildRoot -Force | Out-Null
 New-Item -ItemType Directory -Path $build -ErrorAction Stop | Out-Null
 try {
     $assets = Join-Path $build 'assets'
-    $classes = Join-Path $build 'classes'
-    $dex = Join-Path $build 'dex'
-    @($assets,$classes,$dex) | ForEach-Object { New-Item -ItemType Directory -Path $_ -Force | Out-Null }
+    $sources = Join-Path $build 'java'
+    $toolchain = Join-Path $app 'generated/android-toolchain'
+    @($assets,$sources,$toolchain) | ForEach-Object { New-Item -ItemType Directory -Path $_ -Force | Out-Null }
     function Invoke-BuildTool([string]$program, [string[]]$arguments) {
         & $program @arguments
         if ($LASTEXITCODE -ne 0) { throw "$program failed ($LASTEXITCODE)." }
     }
     $java = Join-Path $JavaHome 'bin/java.exe'
-    $javac = Join-Path $JavaHome 'bin/javac.exe'
-    $jar = Join-Path $JavaHome 'bin/jar.exe'
     $aapt = Join-Path $BuildTools 'aapt2.exe'
-    $aligner = Join-Path $BuildTools 'zipalign.exe'
     $signer = Join-Path $BuildTools 'lib/apksigner.jar'
-    $d8 = Join-Path $BuildTools 'lib/d8.jar'
-    $resources = Join-Path $build 'resources.zip'
     $iconDirectory = Join-Path $build 'artwork/drawable-nodpi'
-    $iconResources = Join-Path $build 'artwork.zip'
-    $bytecode = Join-Path $build 'classes.jar'
-    $unsigned = Join-Path $build 'unsigned.apk'
-    $aligned = Join-Path $build 'aligned.apk'
     Invoke-BuildTool python @((Join-Path $PSScriptRoot 'build_web.py'),(Join-Path $assets 'index.html'))
     Copy-Item -LiteralPath (Join-Path $app 'updates/repository.txt') -Destination (Join-Path $assets 'release-repository.txt') -Force
-    $javaSources = @(Get-ChildItem -LiteralPath (Join-Path $app 'android') -Filter '*.java' -File | ForEach-Object { $_.FullName })
-    Invoke-BuildTool $javac (@('--release','8','-encoding','UTF-8','-classpath',$AndroidJar,'-d',$classes) + $javaSources)
-    Invoke-BuildTool $jar @('cf',$bytecode,'-C',$classes,'.')
-    Invoke-BuildTool $java @('-cp',$d8,'com.android.tools.r8.D8','--release','--min-api','24','--lib',$AndroidJar,'--output',$dex,$bytecode)
-    Invoke-BuildTool $aapt @('compile','--dir',(Join-Path $app 'android/res'),'-o',$resources)
+    Get-ChildItem -LiteralPath (Join-Path $app 'android') -Filter '*.java' -File | Copy-Item -Destination $sources
     New-Item -ItemType Directory -Force -Path $iconDirectory | Out-Null
     $icon = Join-Path $iconDirectory 'kassa_fox.png'
     Copy-Item -LiteralPath (Join-Path $app 'assets/fox.png') -Destination $icon -Force
-    Invoke-BuildTool $aapt @('compile','-o',$iconResources,$icon)
-    Invoke-BuildTool $aapt @('link','-I',$AndroidJar,'--manifest',(Join-Path $app 'android/AndroidManifest.xml'),'-A',$assets,'-o',$unsigned,$resources,$iconResources)
-    Invoke-BuildTool python @('-c','import sys, zipfile; archive=zipfile.ZipFile(sys.argv[1],"a",zipfile.ZIP_DEFLATED); archive.write(sys.argv[2],"classes.dex"); archive.close()',$unsigned,(Join-Path $dex 'classes.dex'))
-    Invoke-BuildTool $aligner @('-p','-f','4',$unsigned,$aligned)
-    Invoke-BuildTool $java @('--enable-native-access=ALL-UNNAMED','-jar',$signer,'sign','--ks',$KeyStore,'--ks-pass',"file:$PasswordFile",'--ks-key-alias',$Alias,'--v4-signing-enabled','false','--out',$Output,$aligned)
+    $gradle = Join-Path $toolchain 'gradle-9.1.0/bin/gradle.bat'
+    if (!(Test-Path -LiteralPath $gradle)) {
+        $archive = Join-Path $toolchain 'gradle-9.1.0-bin.zip'
+        Invoke-BuildTool 'curl.exe' @('-fsSL','--retry','2','https://downloads.gradle.org/distributions/gradle-9.1.0-bin.zip','-o',$archive)
+        if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne 'a17ddd85a26b6a7f5ddb71ff8b05fc5104c0202c6e64782429790c933686c806') {
+            throw 'Gradle distribution checksum mismatch.'
+        }
+        Invoke-BuildTool 'tar.exe' @('-xf',$archive,'-C',$toolchain)
+    }
+    $platform = Split-Path -Parent (Resolve-Path -LiteralPath $AndroidJar).Path
+    $sdk = Split-Path -Parent (Split-Path -Parent $platform)
+    if (!(Test-Path -LiteralPath (Join-Path $sdk 'platforms/android-36/android.jar')) -or !(Test-Path -LiteralPath (Join-Path $sdk 'build-tools/36.0.0/aapt2.exe'))) {
+        # Earlier builds accepted separately unpacked platform and build-tools archives.
+        $sdk = Join-Path $build 'sdk'
+        New-Item -ItemType Directory -Force -Path "$sdk/platforms","$sdk/build-tools" | Out-Null
+        Copy-Item -LiteralPath $platform -Destination "$sdk/platforms/android-36" -Recurse
+        Copy-Item -LiteralPath $BuildTools -Destination "$sdk/build-tools/36.0.0" -Recurse
+    }
+    $savedJava = $env:JAVA_HOME
+    $savedSdk = $env:ANDROID_HOME
+    $savedSdkRoot = $env:ANDROID_SDK_ROOT
+    try {
+        $env:JAVA_HOME = $JavaHome
+        $env:ANDROID_HOME = $sdk
+        $env:ANDROID_SDK_ROOT = $sdk
+        Invoke-BuildTool $gradle @('--console=plain','--max-workers=4','--gradle-user-home',"$toolchain/gradle-home",'--project-cache-dir',"$build/gradle-cache",'-p',"$app/android","-Pstage=$build","-PyandexClientId=$YandexClientId",'-Pandroid.useAndroidX=true','assembleRelease')
+    } finally {
+        $env:JAVA_HOME = $savedJava
+        $env:ANDROID_HOME = $savedSdk
+        $env:ANDROID_SDK_ROOT = $savedSdkRoot
+    }
+    $apks = @(Get-ChildItem -Path "$build/build/outputs/apk/release" -File -Filter '*-unsigned.apk')
+    if ($apks.Count -ne 1) { throw 'Gradle must produce exactly one unsigned release APK.' }
+    Invoke-BuildTool $java @('--enable-native-access=ALL-UNNAMED','-jar',$signer,'sign','--ks',$KeyStore,'--ks-pass',"file:$PasswordFile",'--ks-key-alias',$Alias,'--v4-signing-enabled','false','--out',$Output,$apks[0].FullName)
     Invoke-BuildTool $java @('-jar',$signer,'verify','--verbose','--print-certs',$Output)
     Invoke-BuildTool $aapt @('dump','badging',$Output)
 } finally {

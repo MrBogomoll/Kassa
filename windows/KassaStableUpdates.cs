@@ -102,7 +102,7 @@ internal sealed partial class KassaUpdates
             Math.Max(version.Major, Math.Max(version.Minor, version.Build)) > ushort.MaxValue)
             throw new InvalidOperationException("В выпуске указан некорректный номер версии.");
         var currentBase = new Version(current.Major, current.Minor, current.Build, 0);
-        if (version < currentBase || version == currentBase && current.Revision <= 0)
+        if (version <= currentBase)
             throw new InvalidOperationException("Подходящего обновления стабильной версии нет.");
 
         var name = $"Kassa-{display}-Windows-x64-Setup.exe";

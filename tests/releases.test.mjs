@@ -37,14 +37,19 @@ test("the unconfigured update button stays offline", async t => {
 });
 
 for (const [platform, current, tag, status] of [
-  ["windows", "1.10.2_b.8", "v1.10.2", "available"],
+  ["windows", "0.1.0_b.1", "v0.1.0", "current"],
+  ["android", "0.1.0_b.2", "v0.1.0", "current"],
+  ["windows", "0.1.0_b.12", "v0.1.1", "available"],
+  ["android", "0.1.0_b.2", "v0.1.1", "available"],
+  ["windows", "1.9.9_b.10", "v1.10.0", "available"],
   ["android", "1.9.9", "1.10.2", "available"],
   ["windows", "1.10.2", "v1.10.2", "current"],
   ["android", "1.10.3_b.8", "v1.10.2", "current"]
 ]) {
   test(platform + " compares " + current + " to " + tag, async t => {
     const fetch = mockRelease(t, release(tag));
-    const expected = status === "available" ? { status, tag, version: tag.replace(/^v/, ""), size } : { status };
+    const version = tag.replace(/^v/, "");
+    const expected = status === "available" ? { status, tag, version, size } : { status, version };
     assert.deepEqual(await checkStableRelease(platform, current), expected);
     assert.equal(fetch.mock.callCount(), 1);
   });

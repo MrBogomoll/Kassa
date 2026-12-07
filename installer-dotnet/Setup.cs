@@ -545,14 +545,7 @@ internal static class Setup
     private static string? Value(string[] args, string prefix) =>
         args.FirstOrDefault(arg => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))?[prefix.Length..];
 
-    internal static bool IsDowngrade(Version installed, Version package)
-    {
-        int baseOrder = new Version(installed.Major, installed.Minor, installed.Build)
-            .CompareTo(new Version(package.Major, package.Minor, package.Build));
-        if (baseOrder != 0) return baseOrder > 0;
-        // A stable release can replace a local beta of the same base.
-        return package.Revision > 0 && installed.Revision > package.Revision;
-    }
+    internal static bool IsDowngrade(Version installed, Version package) => package < installed;
 
     private static Version CurrentVersion(string path)
     {

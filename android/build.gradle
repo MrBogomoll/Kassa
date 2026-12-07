@@ -1,0 +1,40 @@
+plugins {
+    id 'com.android.application' version '9.0.1'
+}
+
+def stage = file(providers.gradleProperty('stage').get())
+def sourceManifest = new groovy.xml.XmlSlurper(false, false).parse(file('AndroidManifest.xml'))
+def yandexClientId = providers.gradleProperty('yandexClientId').orElse('').get()
+if (yandexClientId && !(yandexClientId ==~ /[0-9a-f]{32}/)) {
+    throw new GradleException('Yandex client ID must be a public 32-character hexadecimal identifier.')
+}
+layout.buildDirectory.set(new File(stage, 'build'))
+
+android {
+    namespace 'com.mrbogomoll.kassaledger'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    defaultConfig {
+        applicationId 'com.mrbogomoll.kassaledger'
+        minSdk 24
+        targetSdk 34
+        manifestPlaceholders['YANDEX_CLIENT_ID'] = yandexClientId
+        versionCode sourceManifest.'@android:versionCode'.text().toInteger()
+        versionName sourceManifest.'@android:versionName'.text()
+    }
+    sourceSets.main {
+        manifest.srcFile 'AndroidManifest.xml'
+        java.srcDirs = [new File(stage, 'java')]
+        res.srcDirs = ['res', new File(stage, 'artwork')]
+        assets.srcDirs = [new File(stage, 'assets')]
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+    implementation 'com.google.android.gms:play-services-auth:22.0.0'
+    implementation 'com.yandex.android:authsdk:3.1.3'
+}

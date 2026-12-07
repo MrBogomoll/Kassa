@@ -1,5 +1,8 @@
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
+import { listRevision } from "./list-lifecycle.mjs";
 export const FORMAT = "kassa-ledger";
+export const DEFAULT_LIST = Object.freeze({ id: "default", name: "Список Ниггадяев" });
+export const MAX_LIST_NAME = 80;
 export const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
 export const ROLES = { senior: "Старший", junior: "Младший", unset: "Без ранга" };
 const DEFAULT_RATES = { senior: 100_000, junior: 50_000 };
@@ -302,15 +305,38 @@ export function collectEvents(...lists) {
   return [...merged.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-export function backupText(events) {
+export function checkListId(id) {
+  if (id !== DEFAULT_LIST.id && !(typeof id === "string" && /^list-[0-9a-f]{32}$/.test(id))) {
+    throw new Error("Некорректный идентификатор списка.");
+  }
+  return id;
+}
+
+export function normalizeListName(value) {
+  if (typeof value !== "string") throw new Error("Введи название списка.");
+  const name = value.normalize("NFC").trim().replace(/\s+/gu, " ");
+  if (!name || name.length > MAX_LIST_NAME || /[\u0000-\u001f\u007f]/u.test(name)) {
+    throw new Error("Название списка должно содержать от 1 до " + MAX_LIST_NAME + " символов.");
+  }
+  return name;
+}
+
+export function listIdentity(list) {
+  return { id: checkListId(list?.id), name: normalizeListName(list?.name) };
+}
+
+export function backupText(events, list = DEFAULT_LIST, revision = list?.listLifecycle ?? 0) {
+  const identity = listIdentity(list);
   const journal = collectEvents(events);
+  const lifecycle = listRevision(revision) ? { listLifecycle: revision } : {};
+  if (identity.id !== DEFAULT_LIST.id) return JSON.stringify({ format: FORMAT, schema: 4, list: identity, events: journal, ...lifecycle });
   const hasExactDates = journal.some(event => event.type === "person" &&
     event.value?.terms.some(term => term.joinedOn || term.leftOn));
   const schema = hasExactDates ? 3 : journal.some(event => event.value === null && event.type !== "expense") ? 2 : 1;
-  return JSON.stringify({ format: FORMAT, schema, events: journal });
+  return JSON.stringify({ format: FORMAT, schema, list: identity, events: journal, ...lifecycle });
 }
 
-export function readBackup(text) {
+export function readListBackup(text) {
   if (new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) throw new Error("Копия превышает 16 МБ.");
   let data;
   try {
@@ -318,8 +344,17 @@ export function readBackup(text) {
   } catch {
     throw new Error("Файл не читается как копия приложения.");
   }
-  if (data?.format !== FORMAT || ![1, 2, 3].includes(data.schema)) throw new Error("У файла другой формат или версия базы.");
-  return collectEvents(data.events);
+  if (data?.format !== FORMAT || ![1, 2, 3, 4].includes(data.schema)) throw new Error("У файла другой формат или версия базы.");
+  const list = data.schema < 4 && !Object.hasOwn(data, "list") ? DEFAULT_LIST : listIdentity(data.list);
+  if ((data.schema === 4) !== (list.id !== DEFAULT_LIST.id)) throw new Error("Версия копии не соответствует идентификатору списка.");
+  const listLifecycle = listRevision(data.listLifecycle);
+  return { list, events: collectEvents(data.events), ...(listLifecycle ? { listLifecycle } : {}) };
+}
+
+export function readBackup(text) {
+  const { list, events } = readListBackup(text);
+  if (list.id !== DEFAULT_LIST.id) throw new Error("Копия принадлежит другому списку.");
+  return events;
 }
 
 function categorySchedule(items) {

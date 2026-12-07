@@ -6,7 +6,7 @@ const releasePackages = {
   windows: "Windows-x64-Setup.exe"
 };
 const stableTag = /^v?((?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4})\.(?:0|[1-9]\d{0,4}))$/;
-const installedRelease = /^(\d+\.\d+\.\d+)(?:_b\.([1-9]\d*))?$/;
+const installedRelease = /^(\d+\.\d+\.\d+)(?:_b\.[1-9]\d*)?$/;
 
 function stableUpdateAvailable(version, current) {
   const installed = installedRelease.exec(current);
@@ -16,7 +16,8 @@ function stableUpdateAvailable(version, current) {
   for (let i = 0; i < nextParts.length; i++) {
     if (nextParts[i] !== currentParts[i]) return nextParts[i] > currentParts[i];
   }
-  return Boolean(installed[2]);
+  // A local _b.N is built after the stable release with this same base.
+  return false;
 }
 
 export async function checkStableRelease(platform, currentVersion) {
@@ -49,7 +50,7 @@ export async function checkStableRelease(platform, currentVersion) {
       release.draft !== false || release.prerelease !== false) {
     throw new Error("У опубликованного релиза отсутствует стабильная версия.");
   }
-  if (!stableUpdateAvailable(version, currentVersion)) return { status: "current" };
+  if (!stableUpdateAvailable(version, currentVersion)) return { status: "current", version };
 
   const filename = "Kassa-" + version + "-" + releasePackages[platform];
   const asset = Array.isArray(release.assets) && release.assets.find(item => item?.name === filename);

@@ -8,17 +8,20 @@
     <AssemblyName>Kassa</AssemblyName>
     <ApplicationIcon>../assets/fox.ico</ApplicationIcon>
     <Product>Касса</Product>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
-    <InformationalVersion>0.1.0</InformationalVersion>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
+    <InformationalVersion>0.2.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Kassa.CloudFiles.Tests" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
     <EmbeddedResource Include="../generated/index.html" LogicalName="Kassa.index.html" />
     <EmbeddedResource Include="../updates/repository.txt" LogicalName="Kassa.release-repository" />
+    <EmbeddedResource Include="$(KassaGoogleDesktopConfig)" LogicalName="Kassa.google-desktop.json" Condition="'$(KassaGoogleDesktopConfig)' != ''" />
+    <EmbeddedResource Include="$(KassaYandexDesktopConfig)" LogicalName="Kassa.yandex-desktop.json" Condition="'$(KassaYandexDesktopConfig)' != ''" />
     <EmbeddedResource Include="$(ApplicationIcon)" LogicalName="fox.ico" />
   </ItemGroup>
   <Target Name="UseWinFormsWebViewOnly" BeforeTargets="ResolveAssemblyReferences">

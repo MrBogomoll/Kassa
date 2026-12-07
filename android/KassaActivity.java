@@ -1,8 +1,9 @@
 package com.mrbogomoll.kassaledger;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
@@ -35,23 +36,44 @@ public final class KassaActivity extends Activity {
     private static final int LINK = 11;
     private static final int FILE = 12;
     private static final int RESTORE_LINK = 13;
+    private static final int CLOUD_CREATE = 14;
+    private static final int CLOUD_PICK = 15;
+    private static final int SYNC_TREE = 16;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     static final int READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private WebView web;
-    private SharedPreferences settings;
     private AndroidUpdates updates;
     private AndroidSyncPreferences syncPreferences;
+    private AndroidFolderPreference folderPreference;
+    private AndroidFolderDocuments folderDocuments;
+    private GoogleDriveLogin googleDrive;
+    private YandexDiskLogin yandexDisk;
     private ValueCallback<Uri[]> chooser;
     private String pendingId;
+    private String pendingSyncScope;
+    private String pendingProvider;
     private byte[] pendingExport;
     private String restoreUri;
     private boolean restoreRedo;
+    // Accessed only by the single I/O executor.
+    private CloudFileSelection cloudSelection;
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        // Older WebView pickers use night-qualified Android resources independently of CSS.
+        Configuration lightResources = new Configuration();
+        lightResources.uiMode = Configuration.UI_MODE_NIGHT_NO;
+        applyOverrideConfiguration(lightResources);
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        settings = getSharedPreferences("kassa", MODE_PRIVATE);
-        syncPreferences = new AndroidSyncPreferences(this, settings);
+        syncPreferences = new AndroidSyncPreferences(this, getSharedPreferences("kassa", MODE_PRIVATE));
+        folderPreference = new AndroidFolderPreference(this, getSharedPreferences("kassa", MODE_PRIVATE), syncPreferences);
+        folderDocuments = new AndroidFolderDocuments(this, folderPreference);
+        googleDrive = new GoogleDriveLogin(this);
+        yandexDisk = new YandexDiskLogin(this, io);
         updates = new AndroidUpdates(this);
         io.execute(() -> { syncPreferences.pruneGrants(); updates.pruneCache(); });
         getWindow().setStatusBarColor(Color.rgb(16, 30, 37));
@@ -69,6 +91,9 @@ public final class KassaActivity extends Activity {
             }
 
             @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (!request.isForMainFrame() && GoogleDriveLogin.allowsDriveRequest(request.getUrl())) return null;
+                if (!request.isForMainFrame() && YandexDiskRequests.allows(request.getUrl().toString(),
+                        request.getMethod(), request.getRequestHeaders())) return null;
                 if (!request.isForMainFrame() && "GET".equals(request.getMethod())
                         && updates.allowsCheck(request.getUrl().toString())) return null;
                 if (!ORIGIN.equals(request.getUrl().toString())) return new WebResourceResponse("text/plain", "utf-8", null);
@@ -81,7 +106,7 @@ public final class KassaActivity extends Activity {
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> value, FileChooserParams params) {
-                if (chooser != null || pendingId != null) {
+                if (chooser != null || pendingId != null || googleDrive.busy() || yandexDisk.busy()) {
                     value.onReceiveValue(null);
                     return true;
                 }
@@ -123,73 +148,146 @@ public final class KassaActivity extends Activity {
         if (web == null || isDestroyed() || isFinishing() || !ORIGIN.equals(web.getUrl())) return;
         try {
             switch (request.getString("action")) {
+                case "googleStatus":
+                case "googleSignOut":
+                case "googleAccess":
+                case "googleSignIn":
+                    if (pendingId != null || chooser != null || yandexDisk.busy()) throw new IOException("Заверши открытый системный диалог.");
+                    googleDrive.run(id, request);
+                    break;
+                case "yandexStatus":
+                case "yandexSignOut":
+                case "yandexAccess":
+                case "yandexSignIn":
+                    if (pendingId != null || chooser != null || googleDrive.busy()) throw new IOException("Заверши открытый системный диалог.");
+                    yandexDisk.run(id, request);
+                    break;
+                case "folderChoose": {
+                    ensurePickerFree();
+                    CloudFileSelection.provider(request.getString("provider"));
+                    Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                            .addFlags(READ_WRITE | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        Uri previous = folderPreference.currentTree();
+                        if (previous != null) picker.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, previous);
+                    }
+                    pendingId = id;
+                    startActivityForResult(picker, SYNC_TREE);
+                    break;
+                }
+                case "folderInfo":
+                case "folderHistory":
+                case "folderStep":
+                case "folderUnlink":
+                case "folderScan":
+                case "folderRead":
+                case "folderWrite":
+                    io.execute(() -> {
+                        try { send(id, folderDocuments.run(request), null); }
+                        catch (Exception error) { send(id, null, nice(error)); }
+                    });
+                    break;
                 case "installStableUpdate":
                     updates.start(id, request.getString("tag"));
                     break;
                 case "export": {
                     ensurePickerFree();
-                    pendingExport = request.getString("text").getBytes(StandardCharsets.UTF_8);
-                    if (pendingExport.length > MAX_BYTES) {
-                        pendingExport = null;
-                        throw new IOException("Копия превышает 16 МБ.");
-                    }
-                    Intent picker = documentPicker(Intent.ACTION_CREATE_DOCUMENT, "application/json");
-                    picker.putExtra(Intent.EXTRA_TITLE, request.optString("filename", "Касса.json")
-                            .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
+                    pendingExport = exportBytes(request);
                     pendingId = id;
-                    startActivityForResult(picker, EXPORT);
+                    startActivityForResult(savePicker(request), EXPORT);
+                    break;
+                }
+                case "cloudCreate":
+                case "cloudPick": {
+                    ensurePickerFree();
+                    String provider = CloudFileSelection.provider(request.getString("provider"));
+                    boolean create = "cloudCreate".equals(request.getString("action"));
+                    pendingId = id;
+                    pendingProvider = provider;
+                    Intent picker = create ? savePicker(request) : syncPicker();
+                    if (create) {
+                        pendingSyncScope = SyncListScope.from(request);
+                        pendingExport = exportBytes(request);
+                    }
+                    io.execute(() -> cloudSelection = null);
+                    picker.addFlags(READ_WRITE | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        Uri last = syncPreferences.lastCloudDocument(provider);
+                        if (last != null) picker.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI, last);
+                    }
+                    startActivityForResult(picker, create ? CLOUD_CREATE : CLOUD_PICK);
+                    break;
+                }
+                case "cloudBind":
+                case "cloudCancel": {
+                    ensurePickerFree();
+                    String ticket = request.getString("ticket");
+                    boolean cancel = "cloudCancel".equals(request.getString("action"));
+                    String scope = cancel ? null : SyncListScope.from(request);
+                    io.execute(() -> finishCloudSelection(id, ticket, scope));
                     break;
                 }
                 case "linkSync": {
                     ensurePickerFree();
+                    pendingSyncScope = SyncListScope.from(request);
                     pendingId = id;
                     startActivityForResult(syncPicker(), LINK);
                     break;
                 }
-                case "preferenceHistory":
+                case "preferenceHistory": {
+                    String scope = SyncListScope.from(request);
                     io.execute(() -> {
-                        try { send(id, syncPreferences.flags(), null); }
+                        try { send(id, syncPreferences.flags(scope), null); }
                         catch (Exception error) { send(id, null, nice(error)); }
                     });
                     break;
+                }
                 case "stepPreference": {
                     if (!"sync".equals(request.getString("setting"))) throw new IOException("Неизвестная настройка.");
                     String direction = request.getString("direction");
                     if (!("undo".equals(direction) || "redo".equals(direction))) throw new IOException("Неизвестное действие с историей.");
                     ensurePickerFree();
+                    String scope = SyncListScope.from(request);
+                    pendingSyncScope = scope;
                     pendingId = id;
-                    io.execute(() -> stepSyncLink(id, "redo".equals(direction)));
+                    io.execute(() -> stepSyncLink(id, scope, "redo".equals(direction)));
                     break;
                 }
                 case "syncInfo":
-                    send(id, storedLink(), null);
+                    send(id, syncPreferences.info(SyncListScope.from(request)), null);
                     break;
-                case "unlinkSync":
+                case "unlinkSync": {
                     ensurePickerFree();
+                    String scope = SyncListScope.from(request);
                     io.execute(() -> {
-                        try { syncPreferences.unlink(); send(id, JSONObject.NULL, null); }
+                        try { syncPreferences.unlink(scope); send(id, JSONObject.NULL, null); }
                         catch (Exception error) { send(id, null, nice(error)); }
                     });
                     break;
+                }
                 case "readSync":
-                case "writeSync":
-                    io.execute(() -> sync(id, request));
+                case "writeSync": {
+                    String scope = SyncListScope.from(request);
+                    io.execute(() -> sync(id, scope, request));
                     break;
+                }
                 default:
                     send(id, null, "Неизвестное действие.");
             }
         } catch (Exception error) {
             if (id.equals(pendingId)) {
                 pendingId = null;
+                pendingSyncScope = null;
+                pendingProvider = null;
                 pendingExport = null;
             }
             send(id, null, nice(error));
         }
     }
 
-    private void sync(String id, JSONObject request) {
+    private void sync(String id, String scope, JSONObject request) {
         try {
-            String selected = settings.getString("sync-uri", null);
+            String selected = syncPreferences.uri(scope);
             if (selected == null) throw new IOException("Выбери общий файл.");
             Uri uri = Uri.parse(selected);
             boolean reading = "readSync".equals(request.getString("action"));
@@ -218,24 +316,55 @@ public final class KassaActivity extends Activity {
     }
 
     private void ensurePickerFree() throws IOException {
-        if (pendingId != null || chooser != null) throw new IOException("Системный выбор файла уже открыт.");
+        if (pendingId != null || chooser != null || googleDrive.busy() || yandexDisk.busy()) throw new IOException("Заверши открытый системный диалог.");
     }
 
     private static Intent documentPicker(String action, String type) {
         return new Intent(action).addCategory(Intent.CATEGORY_OPENABLE).setType(type);
     }
 
+    static byte[] exportBytes(JSONObject request) throws Exception {
+        byte[] bytes = request.getString("text").getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BYTES) throw new IOException("Копия превышает 16 МБ.");
+        return bytes;
+    }
+
+    private static Intent savePicker(JSONObject request) {
+        return documentPicker(Intent.ACTION_CREATE_DOCUMENT, "application/json")
+                .putExtra(Intent.EXTRA_TITLE, request.optString("filename", "Касса.json")
+                        .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
+    }
+
+    private void finishCloudSelection(String id, String ticket, String scope) {
+        try {
+            CloudFileSelection selected = cloudSelection;
+            if (scope == null) {
+                if (selected != null && selected.ticket.equals(ticket)) cloudSelection = null;
+                send(id, true, null);
+                return;
+            }
+            if (selected == null) throw new IOException("Выбери облачный файл ещё раз.");
+            selected.require(ticket, scope, android.os.SystemClock.elapsedRealtime());
+            cloudSelection = null;
+            Uri uri = Uri.parse(selected.uri);
+            syncPreferences.selected(scope, uri, READ_WRITE, null, false, doc -> selected.checkHash(documentHash(doc)));
+            syncPreferences.rememberCloudDocument(selected.provider, uri);
+            send(id, syncPreferences.info(scope), null);
+        } catch (Exception error) { send(id, null, nice(error)); }
+    }
+
     private static Intent syncPicker() {
         return documentPicker(Intent.ACTION_OPEN_DOCUMENT, "*/*").addFlags(READ_WRITE | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
     }
 
-    private void stepSyncLink(String id, boolean redo) {
+    private void stepSyncLink(String id, String scope, boolean redo) {
         try {
-            SyncLinkHistory.Link target = syncPreferences.step(redo);
+            SyncLinkHistory.Link target = syncPreferences.step(scope, redo);
             runOnUiThread(() -> {
                 if (isDestroyed() || !id.equals(pendingId)) return;
                 if (target == null) {
                     pendingId = null;
+                    pendingSyncScope = null;
                     send(id, true, null);
                     return;
                 }
@@ -248,17 +377,22 @@ public final class KassaActivity extends Activity {
                     Toast.makeText(this, "Подтверди доступ к файлу «" + target.label + "».", Toast.LENGTH_LONG).show();
                     startActivityForResult(picker, RESTORE_LINK);
                 } catch (RuntimeException error) {
-                    pendingId = null; restoreUri = null;
+                    pendingId = null; pendingSyncScope = null; restoreUri = null;
                     send(id, null, "Не удалось открыть повторный выбор общего файла.");
                 }
             });
         } catch (Exception error) {
-            runOnUiThread(() -> { if (id.equals(pendingId)) pendingId = null; send(id, null, nice(error)); });
+            runOnUiThread(() -> {
+                if (id.equals(pendingId)) { pendingId = null; pendingSyncScope = null; }
+                send(id, null, nice(error));
+            });
         }
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (googleDrive.result(requestCode, resultCode, result)) return;
+        if (yandexDisk.result(requestCode, resultCode, result)) return;
         updates.activityResult(requestCode);
         if (requestCode == FILE) {
             ValueCallback<Uri[]> callback = chooser;
@@ -266,13 +400,18 @@ public final class KassaActivity extends Activity {
             if (callback != null) callback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, result));
             return;
         }
-        if (requestCode != LINK && requestCode != EXPORT && requestCode != RESTORE_LINK) return;
+        if (requestCode != LINK && requestCode != EXPORT && requestCode != RESTORE_LINK
+                && requestCode != CLOUD_PICK && requestCode != CLOUD_CREATE && requestCode != SYNC_TREE) return;
         String id = pendingId;
+        String scope = pendingSyncScope;
+        String provider = pendingProvider;
         byte[] export = pendingExport;
         String expected = restoreUri;
         boolean redo = restoreRedo;
         restoreUri = null;
         pendingId = null;
+        pendingSyncScope = null;
+        pendingProvider = null;
         pendingExport = null;
         if (id == null) return;
         Uri uri = resultCode == RESULT_OK && result != null ? result.getData() : null;
@@ -284,6 +423,39 @@ public final class KassaActivity extends Activity {
         int flags = result.getFlags();
         io.execute(() -> {
             try {
+                if (requestCode == SYNC_TREE) {
+                    send(id, folderPreference.choose(uri, flags), null);
+                    return;
+                }
+                if (requestCode == CLOUD_PICK) {
+                    syncPreferences.requireWritableSelection(uri, flags);
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    MessageDigest digest = MessageDigest.getInstance("SHA-256");
+                    readDocument(uri, bytes, digest);
+                    String text = bytes.toString("UTF-8");
+                    String fileScope = CloudFileSelection.scopeOf(text);
+                    cloudSelection = new CloudFileSelection(uri.toString(), provider, fileScope, StableRelease.hex(digest.digest()),
+                            android.os.SystemClock.elapsedRealtime());
+                    send(id, new JSONObject().put("ticket", cloudSelection.ticket).put("label", displayName(uri))
+                            .put("text", text), null);
+                    return;
+                }
+                if (requestCode == CLOUD_CREATE) {
+                    if (export == null || scope == null || !scope.equals(CloudFileSelection.scopeOf(new String(export, StandardCharsets.UTF_8))))
+                        throw new IOException("Повтори создание файла в выбранном списке.");
+                    syncPreferences.selected(scope, uri, flags, null, false, doc -> {
+                        if (doc.toString().equals(syncPreferences.uri(scope))) throw new IOException("Этот файл уже подключён. Создай новый файл.");
+                        try (InputStream input = getContentResolver().openInputStream(doc)) {
+                            if (input == null || input.read() != -1) throw new IOException("Выбери новое имя файла. В выбранном файле уже есть данные или он недоступен.");
+                        }
+                        write(doc, export);
+                        String expectedHash = StableRelease.hex(MessageDigest.getInstance("SHA-256").digest(export));
+                        if (!expectedHash.equals(documentHash(doc))) throw new IOException("Хранилище ещё не подтвердило сохранение. Проверь файл в облаке.");
+                    });
+                    syncPreferences.rememberCloudDocument(provider, uri);
+                    send(id, syncPreferences.info(scope), null);
+                    return;
+                }
                 if (requestCode == EXPORT) {
                     if (export == null) throw new IOException("Открой сохранение копии ещё раз.");
                     write(uri, export);
@@ -291,17 +463,13 @@ public final class KassaActivity extends Activity {
                     return;
                 }
                 if (requestCode == RESTORE_LINK && expected == null) throw new IOException("Повтори действие с историей общего файла.");
-                syncPreferences.selected(uri, flags, requestCode == RESTORE_LINK ? expected : null, redo);
-                send(id, requestCode == RESTORE_LINK ? true : storedLink(), null);
+                if (scope == null) throw new IOException("Повтори выбор общего файла в нужном списке.");
+                syncPreferences.selected(scope, uri, flags, requestCode == RESTORE_LINK ? expected : null, redo);
+                send(id, requestCode == RESTORE_LINK ? true : syncPreferences.info(scope), null);
             } catch (Exception error) {
                 send(id, null, nice(error));
             }
         });
-    }
-
-    private Object storedLink() throws Exception {
-        String label = settings.getString("sync-label", null);
-        return label == null ? JSONObject.NULL : new JSONObject().put("label", label);
     }
 
     String displayName(Uri uri) {
@@ -313,7 +481,13 @@ public final class KassaActivity extends Activity {
 
     void verifyReadable(Uri uri) throws IOException { readDocument(uri, null, null); }
 
-    private void readDocument(Uri uri, OutputStream output, MessageDigest digest) throws IOException {
+    private String documentHash(Uri uri) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        readDocument(uri, null, digest);
+        return StableRelease.hex(digest.digest());
+    }
+
+    void readDocument(Uri uri, OutputStream output, MessageDigest digest) throws IOException {
         try (InputStream input = getContentResolver().openInputStream(uri)) {
             if (input == null) throw new IOException("Файл пока недоступен.");
             byte[] block = new byte[8192];
@@ -327,7 +501,7 @@ public final class KassaActivity extends Activity {
         }
     }
 
-    private void write(Uri uri, byte[] bytes) throws IOException {
+    void write(Uri uri, byte[] bytes) throws IOException {
         if (bytes.length > MAX_BYTES) throw new IOException("Копия превышает 16 МБ.");
         try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
             if (output == null) throw new IOException("Хранилище не разрешило запись.");
@@ -377,6 +551,8 @@ public final class KassaActivity extends Activity {
         io.shutdown();
         if (chooser != null) { chooser.onReceiveValue(null); chooser = null; }
         pendingId = null;
+        pendingSyncScope = null;
+        pendingProvider = null;
         pendingExport = null;
         if (web != null) {
             web.stopLoading();

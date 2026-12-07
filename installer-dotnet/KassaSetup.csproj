@@ -14,13 +14,13 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>KassaSetup</AssemblyName>
     <ApplicationIcon>../assets/fox.ico</ApplicationIcon>
-    <!-- Published updaters through b10 compare these two installer PE fields case-sensitively. -->
+    <!-- Published Windows clients use these PE fields to recognize compatible update packages. -->
     <AssemblyTitle>Установщик списка ниггадяев</AssemblyTitle>
     <Product>Список ниггадяев</Product>
-    <Version>0.1.0</Version>
-    <AssemblyVersion>0.1.0.0</AssemblyVersion>
-    <FileVersion>0.1.0.0</FileVersion>
-    <InformationalVersion>0.1.0</InformationalVersion>
+    <Version>0.2.0</Version>
+    <AssemblyVersion>0.2.0.0</AssemblyVersion>
+    <FileVersion>0.2.0.0</FileVersion>
+    <InformationalVersion>0.2.0</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <DefineConstants Condition="'$(QaInstaller)' == 'true'">$(DefineConstants);QA_INSTALLER</DefineConstants>
   </PropertyGroup>

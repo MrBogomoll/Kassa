@@ -20,6 +20,7 @@ import java.util.regex.Pattern;
 final class StableRelease {
     private static final String PART = "(0|[1-9][0-9]{0,4})";
     private static final Pattern VERSION = Pattern.compile(PART + "\\." + PART + "\\." + PART);
+    private static final Pattern INSTALLED = Pattern.compile(VERSION.pattern() + "(?:_b\\.[1-9][0-9]*)?");
     private static final long MAX_APK = 512L * 1024 * 1024;
     final String version, url, sha256;
     final long size;
@@ -44,9 +45,7 @@ final class StableRelease {
     static String requireNewer(String tag, String current) throws IOException {
         String version = tag.startsWith("v") ? tag.substring(1) : tag;
         Matcher next = VERSION.matcher(version);
-        String installed = current == null ? "" : current;
-        boolean beta = installed.matches("[0-9.]+_b\\.[1-9][0-9]*");
-        Matcher old = VERSION.matcher(beta ? installed.substring(0, installed.indexOf("_b.")) : installed);
+        Matcher old = INSTALLED.matcher(current == null ? "" : current);
         if (!next.matches() || !old.matches()) throw new IOException("Не удалось определить стабильную версию.");
         int comparison = 0;
         for (int i = 1; i <= 3; i++) {
@@ -54,7 +53,7 @@ final class StableRelease {
             if (a > 65535 || b > 65535) throw new IOException("Недопустимый номер версии.");
             if (comparison == 0) comparison = Integer.compare(a, b);
         }
-        if (comparison < 0 || (comparison == 0 && !beta)) throw new IOException("Эта версия уже установлена или новее.");
+        if (comparison <= 0) throw new IOException("Установлена такая же или более новая версия.");
         return version;
     }
 

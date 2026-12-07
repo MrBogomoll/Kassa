@@ -17,3 +17,5 @@
 *.xlsx
 *.xls
 *.kassa.json
+google-desktop.json
+client_secret*.json

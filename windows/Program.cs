@@ -17,7 +17,7 @@ internal static class Program
     }
 }
 
-internal sealed class KassaWindow : Form
+internal sealed partial class KassaWindow : Form
 {
     private const int FileLimit = 16 * 1024 * 1024;
     private const uint DwmCaptionColor = 35;
@@ -32,14 +32,18 @@ internal sealed class KassaWindow : Form
     private readonly SemaphoreSlim _update = new(1, 1);
     private readonly CancellationTokenSource _closing = new();
     private readonly KassaUpdates _updates;
-    private readonly PathPreference _syncFile;
     private readonly PathPreference _sourceFolder;
+    private readonly SharedListFolder _listFolder;
+    private readonly GoogleDesktopAuthorization _google;
+    private readonly YandexDesktopAuthorization _yandex;
 
     public KassaWindow()
     {
         _updates = new KassaUpdates(_profile);
-        _syncFile = new PathPreference(Path.Combine(_profile, "sync-link.txt"));
         _sourceFolder = new PathPreference(_updates.SourceSetting);
+        _listFolder = new SharedListFolder(_profile);
+        _google = new GoogleDesktopAuthorization(_profile);
+        _yandex = new YandexDesktopAuthorization(_profile);
         Icon = new Icon(typeof(KassaWindow), "fox.ico");
         Text = "Касса";
         MinimumSize = new Size(420, 520);
@@ -139,27 +143,39 @@ internal sealed class KassaWindow : Form
 
     private void Reply(object payload)
     {
-        if (!IsDisposed && _view.CoreWebView2 is { } browser)
+        if (!IsDisposed && _view.CoreWebView2 is { } browser && browser.Source == Origin)
             browser.PostWebMessageAsJson(JsonSerializer.Serialize(payload));
     }
 
     private async Task<object?> HandleAsync(string? action, JsonElement root)
     {
+        SyncListBinding SelectedList() => new(_profile, root);
         switch (action)
         {
+            case "googleStatus":
+            case "googleSignIn":
+            case "googleAccess":
+            case "googleSignOut":
+                return await _google.HandleAsync(action, root, _closing.Token);
+            case "yandexStatus":
+            case "yandexSignIn":
+            case "yandexAccess":
+            case "yandexSignOut":
+                return await _yandex.HandleAsync(action, root, _closing.Token);
             case "updateInfo":
                 return UpdateInfo();
             case "preferenceHistory":
-                return PreferenceHistory();
+                return PreferenceHistory(SelectedList());
             case "stepPreference":
+                var historyList = SelectedList();
                 var direction = root.GetProperty("direction").GetString();
                 switch (root.GetProperty("setting").GetString())
                 {
-                    case "sync": await ChangeSyncFile(() => _syncFile.Step(direction, ValidateSyncFile)); break;
+                    case "sync": await ChangeSyncFile(() => historyList.Step(direction, ValidateSyncFile)); break;
                     case "source": ChangeUpdateFolder(() => _sourceFolder.Step(direction, ValidateFolder)); break;
                     default: throw new InvalidOperationException("Неизвестная настройка.");
                 }
-                return PreferenceHistory();
+                return PreferenceHistory(historyList);
             case "chooseUpdateSource":
                 using (var picker = new FolderBrowserDialog
                 {
@@ -190,9 +206,29 @@ internal sealed class KassaWindow : Form
                     throw new InvalidOperationException("Не удалось прочитать папку или скопировать установщик. Проверь доступ к файлу.", error);
                 }
                 finally { _update.Release(); }
+            case "cloudCreate":
+                return await CreateCloudFile(root, SelectedList());
+            case "folderChoose":
+                return await ChooseListFolder(root);
+            case "folderInfo":
+            case "folderUnlink":
+            case "folderStep":
+            case "folderHistory":
+            case "folderScan":
+            case "folderRead":
+            case "folderWrite":
+                return await RunFolderAction(action, root);
+            case "cloudPick":
+                return await PickCloudFile(root);
+            case "cloudBind":
+                return await BindCloudFile(root, SelectedList());
+            case "cloudCancel":
+                if (_cloudChoice?.Ticket == root.GetProperty("ticket").GetString()) _cloudChoice = null;
+                return null;
             case "syncInfo":
-                return LinkInfo();
+                return LinkInfo(SelectedList());
             case "linkSync":
+                var pickerList = SelectedList();
                 using (var picker = new OpenFileDialog
                 {
                     Title = "Выбери общий файл списка",
@@ -203,11 +239,12 @@ internal sealed class KassaWindow : Form
                 {
                     if (picker.ShowDialog(this) != DialogResult.OK) return null;
                     var selected = picker.FileName;
-                    await ChangeSyncFile(() => _syncFile.Choose(selected, ValidateSyncFile));
-                    return LinkInfo();
+                    await ChangeSyncFile(() => pickerList.Choose(selected, ValidateSyncFile));
+                    return LinkInfo(pickerList);
                 }
             case "unlinkSync":
-                await ChangeSyncFile(() => _syncFile.Choose(null, ValidateSyncFile));
+                var unlinkList = SelectedList();
+                await ChangeSyncFile(() => unlinkList.Choose(null, ValidateSyncFile));
                 return null;
             case "export":
                 using (var picker = new SaveFileDialog
@@ -225,14 +262,16 @@ internal sealed class KassaWindow : Form
                     return true;
                 }
             case "readSync":
+                var readList = SelectedList();
                 var ifHash = root.TryGetProperty("ifHash", out var cached) && cached.ValueKind == JsonValueKind.String
                     ? cached.GetString() : null;
-                return await WithSync(path => ReadSync(path, ifHash));
+                return await WithSync(readList, path => ReadSync(path, ifHash, readList));
             case "writeSync":
+                var writeList = SelectedList();
                 var hash = root.GetProperty("hash").GetString();
-                return await WithSync(path =>
+                return await WithSync(writeList, path =>
                 {
-                    var prefix = FileIdentity(path) + ":";
+                    var prefix = FileIdentity(writeList, path) + ":";
                     if (hash?.StartsWith(prefix, StringComparison.Ordinal) != true)
                         throw new InvalidOperationException("Выбран другой общий файл. Повтори синхронизацию.");
                     using (var old = OpenSyncFile(path))
@@ -245,11 +284,11 @@ internal sealed class KassaWindow : Form
         }
     }
 
-    private object? LinkInfo() => _syncFile.Current is string path ? new { label = Path.GetFileName(path) } : null;
+    private static object? LinkInfo(SyncListBinding list) => list.Link.Current is string path ? new { label = Path.GetFileName(path) } : null;
 
     private object UpdateInfo() => new { source = _updates.Source, installed = KassaUpdates.Installed };
 
-    private object PreferenceHistory() => new { sync = _syncFile.Status(), source = _sourceFolder.Status() };
+    private object PreferenceHistory(SyncListBinding list) => new { sync = list.Link.Status(), source = _sourceFolder.Status() };
 
     private async Task ChangeSyncFile(Action change)
     {
@@ -276,21 +315,19 @@ internal sealed class KassaWindow : Form
         InspectFile(stream, false);
     }
 
-    private async Task<object> WithSync(Func<string, object> callback)
+    private async Task<object> WithSync(SyncListBinding list, Func<string, object> callback)
     {
         await _sync.WaitAsync();
         try
         {
-            using var guard = _syncFile.Lock();
-            var path = _syncFile.Current ?? throw new InvalidOperationException("Выбери общий файл.");
-            return await Task.Run(() => callback(path));
+            return await Task.Run(() => list.Use(callback));
         }
         finally { _sync.Release(); }
     }
 
     private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static string FileIdentity(string path) => Hash(Utf8.GetBytes(Path.GetFullPath(path)));
+    private static string FileIdentity(SyncListBinding list, string path) => Hash(Utf8.GetBytes(list.IdentityKey(path)));
 
     private static byte[] ValidateText(JsonElement root)
     {
@@ -330,22 +367,28 @@ internal sealed class KassaWindow : Form
         finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
-    private static object ReadSync(string path, string? ifHash)
+    private static object ReadSync(string path, string? ifHash, SyncListBinding list)
     {
         using var stream = OpenSyncFile(path);
-        var prefix = FileIdentity(path) + ":";
+        var prefix = FileIdentity(list, path) + ":";
         if (ifHash?.StartsWith(prefix, StringComparison.Ordinal) == true)
         {
             if (prefix + InspectFile(stream, true) == ifHash) return new { unchanged = true, hash = ifHash };
             stream.Position = 0;
         }
-        var bytes = new byte[CheckedLength(stream)];
-        stream.ReadExactly(bytes);
-        if (stream.ReadByte() != -1) throw new IOException("Файл изменился во время чтения.");
+        var bytes = ReadSnapshot(stream);
         return new { text = Utf8.GetString(bytes), hash = prefix + Hash(bytes) };
     }
 
-    internal static void AtomicWrite(string path, byte[] bytes)
+    private static byte[] ReadSnapshot(FileStream stream)
+    {
+        var bytes = new byte[CheckedLength(stream)];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new IOException("Файл изменился во время чтения.");
+        return bytes;
+    }
+
+    internal static void AtomicWrite(string path, byte[] bytes, bool overwrite = true)
     {
         var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, ".kassa-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
@@ -355,7 +398,7 @@ internal sealed class KassaWindow : Form
                 stream.Write(bytes);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            File.Move(temporary, path, overwrite);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

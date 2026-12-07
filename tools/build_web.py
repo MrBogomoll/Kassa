@@ -14,7 +14,7 @@ if repository and (not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9
                    or repository.split("/")[1] in (".", "..")):
     raise ValueError("updates/repository.txt must be empty or contain a GitHub owner/repository identifier")
 
-for name in ("model.mjs", "xlsx.mjs", "undo.mjs", "store.mjs", "membership.mjs", "large-lists.mjs", "infographics.mjs", "releases.mjs", "undo-ui.mjs", "app.mjs"):
+for name in ("list-lifecycle.mjs", "model.mjs", "xlsx.mjs", "undo.mjs", "store.mjs", "membership.mjs", "large-lists.mjs", "infographics.mjs", "releases.mjs", "undo-ui.mjs", "list-picker.mjs", "cloud-files.mjs", "folder-sync.mjs", "cloud-transfer.mjs", "google-drive-sync.mjs", "yandex-disk-sync.mjs", "single-sync.mjs", "auto-cloud-sync.mjs", "refresh-controls.mjs", "app.mjs"):
     script = (web / name).read_text(encoding="utf-8")
     if name == "releases.mjs":
         script = script.replace('const releaseRepository = "";', f'const releaseRepository = {json.dumps(repository)};')
@@ -29,10 +29,16 @@ script_hash = b64encode(sha256(bundle.encode("utf-8")).digest()).decode("ascii")
 policy = (
     "default-src 'none'; "
     f"script-src 'sha256-{script_hash}'; "
-    "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
+    "style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; "
+    "connect-src https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ "
+    "https://cloud-api.yandex.net/v1/disk/resources https://cloud-api.yandex.net/v1/disk/resources/ "
+    "https://*.disk.yandex.net/upload-target/ https://*.dst.yandex.net/upload-target/ "
+    "https://*.disk.yandex.ru/disk/ https://*.dst.yandex.ru/disk/ https://*.disk.yandex.net/disk/ "
+    "https://*.dst.yandex.net/disk/ https://*.disk.yandex.com/disk/ https://*.dst.yandex.com/disk/ "
+    "https://*.storage.yandex.net"
 )
 if repository:
-    policy += f"; connect-src https://api.github.com/repos/{repository}/releases/latest"
+    policy += f" https://api.github.com/repos/{repository}/releases/latest"
 icon = b64encode((app / "assets" / "fox.png").read_bytes()).decode("ascii")
 template = (web / "index.html").read_text(encoding="utf-8").replace("__APP_ICON__", f"data:image/png;base64,{icon}")
 css = "\n\n".join((web / name).read_text(encoding="utf-8") for name in ("app.css", "infographics.css", "large-lists.css"))

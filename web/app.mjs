@@ -1,9 +1,18 @@
-import { asAmount, backupText, collectionPeriod, categoryName, change, collectionDay, collectionStartDate, labelMonth, ledger, MAX_BACKUP_BYTES, money, monthDetails, moveMonth, rateFor, readBackup, status, todayMonth, totals, uid, validMembershipDate, validMonth, VERSION } from "./model.mjs";
+import { asAmount, backupText, collectEvents, collectionPeriod, categoryName, change, collectionDay, collectionStartDate, labelMonth, ledger, MAX_BACKUP_BYTES, money, monthDetails, moveMonth, rateFor, readListBackup, status, todayMonth, totals, uid, validMembershipDate, validMonth, VERSION } from "./model.mjs";
 import { attachChartCursors, renderInfographics } from "./infographics.mjs";
 import { windowedList } from "./large-lists.mjs";
 import { checkStableRelease } from "./releases.mjs";
 import { importWorkbook } from "./xlsx.mjs";
-import { connectDatabase, hasHost, hasWindowsHost, hostCall, saveDownload } from "./store.mjs";
+import { connectCatalog, connectDatabase, hasHost, hasWindowsHost, hostCall, saveDownload } from "./store.mjs";
+import { selectedValueButton, setupListPicker } from "./list-picker.mjs";
+import { cloudInstructions, cloudPickerFields, listFilename, preferredCloud, rememberCloud } from "./cloud-files.mjs";
+import { createFolderSync } from "./folder-sync.mjs";
+import { createGoogleDriveSync } from "./google-drive-sync.mjs";
+import { createYandexDiskSync } from "./yandex-disk-sync.mjs";
+import { createSingleFileSync } from "./single-sync.mjs";
+import { AUTO_SYNC_DELAY_MS, createAutoCloudSync } from "./auto-cloud-sync.mjs";
+import { setupRefreshControls } from "./refresh-controls.mjs";
+import { removedListState } from "./list-lifecycle.mjs";
 import { attachDraftHistory, enableUndoShortcuts, showLedgerHistory } from "./undo-ui.mjs";
 import { leaveMembership, localRosterDate, membershipAtDate, returnMembership, rosterDayInMonth } from "./membership.mjs";
 
@@ -21,20 +30,49 @@ const formatDate = time => new Intl.DateTimeFormat("ru-RU", { dateStyle: "short"
 const collectionDateFormat = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
 const quantity = (n, one, few, many) => n + " " + (n % 100 >= 11 && n % 100 <= 14 ? many : n % 10 === 1 ? one : n % 10 >= 2 && n % 10 <= 4 ? few : many);
 let database, events = [], state = ledger([]);
+let catalog, activeList, availableLists = [], openingList = false, savingForm = false;
 let activeCollection = collectionPeriod(state), followCurrent = true, deferredRender = false;
 let displayedDay = new Date().toDateString();
 let page = "month", period = activeCollection, filter = "", searched = "", rosterFilter = "all";
 let allMonths = false;
 let rosterDate = "";
 let infographicYear = "";
-let syncLink, syncing = false, syncMessage = "", localSaving = false, syncTimer, toastTimer;
-let syncedHash = "", syncedCount = -1, refreshTimer;
+let syncLink, syncing = null, syncMessage = "", localSaving = false, syncTimer, toastTimer;
+let refreshTimer;
 let updateInfo, updateBusy = false, stableOffer;
 let nativeHistory = {}, changingPreference = false;
+let cloudProvider, pendingCloud;
+let folderLink, folderEngine, folderHistory = {}, folderMessage = "", folderWarnings = [];
+let folderSyncPending = false;
+const driveAccounts = {
+  google: { name: "Google Диск", login: "Войти в Google", factory: createGoogleDriveSync },
+  yandex: { name: "Яндекс Диск", login: "Войти в Яндекс", factory: createYandexDiskSync }
+};
+let driveProvider = "google";
+let driveNameView = null;
+try { if (localStorage.getItem("kassa.drive-provider") === "yandex") driveProvider = "yandex"; } catch { /* UI preference is optional. */ }
+let driveBusy = false, singleEngine, lifecycleFileSync = false, removedLists = [], catalogRefreshPending = false;
+let syncReady = false;
+const openDataSections = new Set();
 let wheelDelta = 0, lastMonthWheel = 0;
+const refreshControls = setupRefreshControls({
+  android: hasHost && !hasWindowsHost, onRefresh: refreshData, onError: showError,
+  available: () => hasHost && syncReady && !openingList && !changingPreference && !localSaving
+});
+const autoCloud = createAutoCloudSync({
+  provider: () => driveProvider,
+  canSync: id => hasHost && syncReady && driveAccounts[id].session?.connected && navigator.onLine !== false &&
+    !openingList && !changingPreference && !localSaving && !driveBusy && !syncing,
+  sync: id => driveAction("sync", id)
+});
 
 document.querySelector("#version").textContent = VERSION;
 document.querySelector(".brand-mark").src = document.querySelector('link[rel="icon"]').href;
+const listPicker = setupListPicker({
+  onSelect: id => openList(() => availableLists.find(list => list.id === id)).catch(showError),
+  onCreate: createListDialog
+});
+listPicker.setBusy(true);
 
 function message(text, isError = false) {
   toast.textContent = text;
@@ -244,31 +282,234 @@ function renderCategories() {
       ${history.map(([key, amount]) => `<div class="person"><div><b>${money(amount)}</b><small>С месяца «${safe(labelMonth(key))}»</small></div>
       ${action("Править", "category-rate", id + "@" + key, "compact")}</div>`).join("")}</details>` : ""}</article>`;
   }).join("");
-  return `<section class="panel" id="categories"><div class="panel-head"><div><h2>Категории и ставки</h2>
+  return `<div class="setting-row" id="categories"><div class="panel-head"><div><h3>Категории и ставки</h3>
     <p>Категорию можно выбрать для каждого периода участия.</p></div>
     ${action("+ Категория", "category", "", "compact primary")}</div>
-    <div class="category-grid">${entries}</div></section>`;
+    <div class="category-grid">${entries}</div></div>`;
+}
+
+function folderButtons() {
+  const history = ["undo", "redo"].filter(key => folderHistory[key]).map(key =>
+    action(key === "undo" ? "Отменить выбор папки" : "Вернуть выбор папки", "folder-step", key, "compact")).join("");
+  return `<div class="panel-actions">
+    ${folderLink ? action("Сверить все списки", "folder-sync", "", "primary") : ""}
+    ${action(folderLink ? "Сменить папку" : "Подключить папку", "folder-choose", "", folderLink ? "" : "primary")}
+    ${folderLink ? action("Отключить папку", "folder-unlink") : ""}${history}</div>`;
+}
+
+function folderStatus() {
+  return `${folderLink ? `<p>Папка <strong>${safe(folderLink.label)}</strong></p>` : ""}
+    <p id="folder-status" class="hint" role="status">${safe(folderMessage)}</p>
+    <div id="folder-warnings">${folderWarningDetails()}</div>`;
+}
+
+function folderWarningDetails() {
+  if (!folderWarnings.length) return "";
+  return `<details><summary>Что не удалось сверить (${folderWarnings.length})</summary><ul>
+    ${folderWarnings.map(warning => `<li>${safe(warning)}</li>`).join("")}</ul></details>`;
+}
+
+function driveIdentityContent() {
+  const revealed = driveNameView !== null && !driveNameView.failed;
+  const label = revealed ? "Скрыть имя аккаунта" : "Показать имя аккаунта";
+  const eye = revealed
+    ? '<path d="m3 3 18 18M10.6 5.2a11.1 11.1 0 0 1 1.4-.1c6 0 10 6.9 10 6.9a17.4 17.4 0 0 1-3.2 3.8M6.3 6.3A18 18 0 0 0 2 12s4 6.9 10 6.9c1.8 0 3.5-.6 5-1.5M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'
+    : '<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>';
+  return `<p class="hint">Аккаунт подключён</p>
+    <div class="drive-identity-row"><span aria-live="polite">${revealed
+      ? safe(driveNameView.name || "Получаем имя…")
+      : '<span aria-hidden="true">••••••••</span>'}</span>
+      <button type="button" class="drive-eye" data-action="drive-name" aria-label="${label}" title="${label}" aria-pressed="${revealed}"${driveBusy && !revealed ? " disabled" : ""}>
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${eye}</svg>
+      </button></div>
+    ${driveNameView?.failed ? '<small role="status">Не удалось получить имя. Проверь интернет и нажми на глазок ещё раз.</small>' : ""}`;
+}
+
+function refreshDriveIdentity() {
+  const identity = main.querySelector("#drive-identity");
+  if (!identity) return;
+  const focused = identity.contains(document.activeElement);
+  identity.innerHTML = driveIdentityContent();
+  if (focused) identity.querySelector("button").focus({ preventScroll: true });
+}
+
+async function toggleDriveName() {
+  const account = driveAccounts[driveProvider];
+  if (!account.session?.connected || (driveBusy && !driveNameView)) return;
+  if (driveNameView && !driveNameView.failed) {
+    driveNameView = null;
+    refreshDriveIdentity();
+    return;
+  }
+  const view = { name: account.session.account || "", failed: false };
+  driveNameView = view;
+  refreshDriveIdentity();
+  if (view.name) return;
+  const session = await hostCall(driveProvider + "Status", { resolveAccount: true }).catch(() => null);
+  if (driveNameView !== view) return;
+  if (session?.connected === false) {
+    account.session = session;
+    driveNameView = null;
+    refreshDrivePanel();
+    return;
+  }
+  view.name = session?.account || "";
+  view.failed = !view.name;
+  if (view.name) account.session = session;
+  refreshDriveIdentity();
+}
+
+function drivePanelContent() {
+  const account = driveAccounts[driveProvider];
+  const session = account.session || {};
+  const disabled = driveBusy ? " disabled" : "";
+  const options = Object.entries(driveAccounts).map(([id, drive]) =>
+    `<option value="${id}"${id === driveProvider ? " selected" : ""}>${drive.name}</option>`).join("");
+  return `<div class="drive-controls"><label class="filter" for="drive-provider"><span>Облако</span>
+    <select id="drive-provider"${disabled}>${options}</select></label>
+    <div class="panel-actions">${session.connected
+      ? `<button type="button" class="button primary" data-action="drive-sync"${disabled}>Синхронизировать все списки</button>
+         <button type="button" class="button" data-action="drive-sign-out"${disabled}>Выйти из аккаунта</button>`
+      : `<button type="button" class="button primary" data-action="drive-sign-in"${disabled}>${account.login}</button>`}</div></div>
+    ${session.connected ? `<div id="drive-identity">${driveIdentityContent()}</div>` : ""}
+    <p class="hint" role="status">${safe(account.message || session.reason)}</p>
+    ${account.warnings?.length ? `<details><summary>Что не удалось сверить (${account.warnings.length})</summary><ul>
+      ${account.warnings.map(item => `<li>${safe(item)}</li>`).join("")}</ul></details>` : ""}`;
+}
+
+function refreshDrivePanel() {
+  const panel = document.querySelector("#drive-panel");
+  if (panel) panel.innerHTML = drivePanelContent();
+}
+
+function cloudChanged() {
+  const account = driveAccounts[driveProvider];
+  if (!hasHost || account.session?.connected === false) return;
+  autoCloud.changed(driveProvider);
+  if (account.session?.connected) {
+    account.message = navigator.onLine === false ? "Сохранено на устройстве. Ждём подключения к интернету." :
+      "Изменения сохранены. Синхронизация через 5 секунд.";
+    refreshDrivePanel();
+  }
+}
+
+async function refreshData() {
+  const id = driveProvider, account = driveAccounts[id];
+  if (!account.session) await account.statusReady;
+  if (account.session?.connected) {
+    const ok = await autoCloud.syncNow(id);
+    message(ok ? "Данные обновлены · " + account.name : account.warnings?.[0] || account.message || "Не удалось обновить данные.", !ok);
+    return;
+  }
+  if (folderLink || syncLink) {
+    await sync(true);
+    return;
+  }
+  if (lifecycleFileSync) {
+    const entries = await catalog.syncEntries();
+    for (const entry of entries) {
+      if (entry.listLifecycle && !entry.hidden && await hostCall("syncInfo", { listId: entry.id })) {
+        await sync(true);
+        return;
+      }
+    }
+  }
+  page = "data";
+  render();
+  window.scrollTo(0, 0);
+  message("Для обновления подключи облако, папку или файл в разделе «Синхронизация».");
+}
+
+async function driveAction(operation, id = driveProvider) {
+  if (driveBusy || !catalog || id !== driveProvider) return false;
+  const account = driveAccounts[id];
+  if (operation !== "sync") driveNameView = null;
+  driveBusy = true;
+  refreshControls.setBusy(true);
+  account.sessionTouched = true;
+  account.warnings = [];
+  account.message = { login: "Открываем вход…", logout: "Выходим из аккаунта…", sync: "Сверяем списки…" }[operation];
+  refreshDrivePanel();
+  try {
+    if (operation === "sync") {
+      if (syncing) await syncing;
+      const { lists, warnings, changedIds } = await account.engine.run();
+      await refreshSyncedLists(changedIds);
+      account.warnings = warnings;
+      account.message = `${formatDate(Date.now())} · Сверено списков: ${lists}.${warnings.length ? " Проверь сообщения ниже." : ""}`;
+      return !warnings.length;
+    } else if (operation === "login") {
+      const session = await hostCall(id + "SignIn");
+      if (session) account.session = session;
+      account.message = account.session?.connected ? "" : "Вход отменён.";
+    } else {
+      await hostCall(id + "SignOut");
+      account.session = { connected: false };
+      autoCloud.forget(id);
+      account.engine = account.factory({ hostCall, catalog, connectDatabase });
+      account.message = "Выход выполнен. Списки сохранены на устройстве.";
+    }
+  } catch (error) {
+    account.message = error.message || "Не удалось связаться с облаком.";
+    driveNameView = null;
+    account.session = await hostCall(id + "Status").catch(() => account.session) || {};
+    return false;
+  } finally {
+    driveBusy = false;
+    refreshControls.setBusy(Boolean(syncing));
+    autoCloud.resume();
+    refreshDrivePanel();
+    if (folderSyncPending || lifecycleFileSync) scheduleSavedSync();
+  }
+}
+
+function dataSection(key, title, body, standalone = false) {
+  return `<details class="${standalone ? "panel data-section" : "data-section inset-section"}" data-section="${key}"${openDataSections.has(key) ? " open" : ""}>
+    <summary>${safe(title)}</summary><div class="data-section-body">${body}</div></details>`;
+}
+
+function fileSyncTools() {
+  const single = !folderLink && activeList ? `<div class="setting-row"><h3>Файл одного списка</h3>
+    <p>${syncLink ? `Список «${safe(activeList.name)}» связан с выбранным файлом.` : "Создай файл для этого списка или открой существующий JSON для двустороннего обмена."}</p>
+    <p id="sync-info" class="hint" role="status">${safe(syncLink?.label || "")}${syncMessage ? " · " + safe(syncMessage) : ""}</p>
+    <div class="panel-actions">${syncLink
+      ? action("Сверить файл", "sync-now", "", "secondary") + action("Сменить файл", "cloud-open") + action("Отключить файл", "unlink-sync")
+      : action("Создать файл", "cloud-create") + action("Открыть файл", "cloud-open")}${preferenceButtons("sync")}</div></div>` : "";
+  return dataSection("files", "Синхронизация через проводник", `<p>Выбери общую папку или файл в системном проводнике. «Касса» проверяет их каждые 30 секунд, пока приложение открыто.</p>
+    ${cloudPickerFields(cloudProvider || "onedrive", hasWindowsHost)}
+    <div class="setting-row"><h3>Папка всех списков</h3>${folderStatus()}${folderButtons()}</div>${single}`);
+}
+
+function listSettings() {
+  const day = collectionDay(state);
+  return dataSection("settings", "Взносы и категории", `<label class="filter" for="collection-start-day"><span>День начала сбора</span>
+    <select id="collection-start-day" aria-describedby="collection-day-hint">
+    ${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${day === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("")}</select></label>
+    <p id="collection-day-hint" class="hint">Если в месяце нет выбранного числа, взносы начисляются с последнего дня месяца.</p>
+    ${renderCategories()}`, true);
+}
+
+function listManagement() {
+  const removed = removedLists.map(list => `<div class="person"><div><strong>${safe(list.name)}</strong>
+    <small>${list.state === "hidden" ? "Скрыт на этом устройстве" : "В корзине"}</small></div>
+    ${action("Восстановить", "restore-list", list.id, "compact")}</div>`).join("");
+  return `<section class="panel"><div class="panel-head"><div><h2>Списки и копии</h2>
+    <p>${activeList ? `Выбран список «${safe(activeList.name)}».` : "На этом устройстве нет открытых списков."}</p></div></div>
+    <div class="panel-actions">${activeList ? action("Создать копию", "export") : action("Создать список", "new-list", "", "primary")}
+    ${action("Загрузить копию", "pick-json")}${activeList && !hasLedgerEntries() ? action("Импортировать Excel", "pick-xlsx") : ""}
+    ${activeList ? action("Удалить список", "remove-list", activeList.id, "danger") : ""}</div>
+    ${removed ? dataSection("trash", "Скрытые и удалённые (" + removedLists.length + ")", removed) : ""}</section>`;
 }
 
 function renderData() {
-  const day = collectionDay(state);
   const conflicts = state.conflicts.map((item, index) =>
     `<div class="person"><div><strong>${safe(conflictLabel(item))}</strong><small>${item.versions.length} версии</small></div>
     ${action("Сравнить", "resolve", String(index), "compact")}</div>`).join("");
-  return heading("Данные", "Копии базы, перенос из Excel и ставки взносов") + `<div class="stack">
-    ${conflicts ? `<section class="panel"><div class="panel-head"><div><h2>Разные версии записей</h2><p>Укажи, какие изменения оставить.</p></div></div>${conflicts}</section>` : ""}
-    <section class="panel"><div class="panel-head"><div><h2>Начало сбора взносов</h2>
-      <p id="collection-day-hint">В открытом месяце взносы начисляются с выбранного числа. Если такого числа в месяце нет, сбор начинается в его последний день.</p></div></div>
-      <div class="filter"><label class="label" for="collection-start-day">День начала сбора</label><select id="collection-start-day" aria-describedby="collection-day-hint">
-      ${Array.from({ length: 31 }, (_, i) => `<option value="${i + 1}"${day === i + 1 ? " selected" : ""}>${i + 1}</option>`).join("")}</select></div></section>
-    <section class="panel"><h2>Файлы</h2><p>Копия JSON включает состав, движения по кассе и историю изменений. Её можно открыть на другом устройстве.</p>
-    <div class="panel-actions">${action("Создать копию", "export", "", "primary")}${action("Загрузить копию", "pick-json")}${!hasLedgerEntries() ? action("Импортировать Excel V3", "pick-xlsx") : ""}</div></section>
-    ${hasHost ? `<section class="panel"><h2>Синхронизация по файлу</h2>
-      <p>Сохрани копию JSON в облако и выбери один и тот же файл на обоих устройствах. Приложение обновляет его, пока открыто. Облачный провайдер должен дать доступ на запись.</p>
-      <p id="sync-info" class="hint">${safe(syncLink?.label || "Файл не выбран")}${syncMessage ? " · " + safe(syncMessage) : ""}</p>
-      <div class="panel-actions">${action(syncLink ? "Выбрать другой файл" : "Выбрать файл", "link-sync")}
-      ${syncLink ? action("Обновить сейчас", "sync-now", "", "secondary") + action("Отключить", "unlink-sync") : ""}${preferenceButtons("sync")}</div></section>` : ""}
-    ${renderUpdatePanel()}${renderCategories()}
+  return heading("Данные") + `<div class="stack">
+    ${conflicts ? `<section class="panel"><div class="panel-head"><div><h2>Разные версии записей</h2><p>Выбери, какие изменения оставить.</p></div></div>${conflicts}</section>` : ""}
+    ${hasHost ? `<section class="panel cloud-panel"><h2>Синхронизация</h2><p>Изменения отправляются в выбранное облако через 5 секунд после последней правки. Чтобы получить их на другом устройстве, нажми «Обновить данные» вверху.</p>
+      <div id="drive-panel">${drivePanelContent()}</div>${fileSyncTools()}</section>` : ""}
+    ${listManagement()}${activeList ? listSettings() : ""}${renderUpdatePanel()}
     <p class="hint">Версия ${VERSION}</p></div>`;
 }
 
@@ -276,7 +517,7 @@ function preferenceButtons(setting) {
   const history = nativeHistory[setting];
   if (!history) return "";
   const item = setting === "sync" ? "выбор файла" : "выбор папки";
-  return ["undo", "redo"].map(direction => {
+  return ["undo", "redo"].filter(direction => history[direction]).map(direction => {
     const label = (direction === "undo" ? "Отменить " : "Вернуть ") + item;
     return `<button type="button" class="button compact" data-action="step-preference" data-key="${setting}/${direction}"${history[direction] && !changingPreference ? "" : " disabled"}>${label}</button>`;
   }).join("");
@@ -288,14 +529,15 @@ function renderUpdatePanel() {
   const disabled = updateBusy ? " disabled" : "";
   const installHint = updateInfo?.installed === false ? "Запусти установщик один раз, чтобы обновляться из приложения." :
     "Сохрани новый установщик в указанную папку, затем проверь обновления.";
-  return `<section class="panel"><h2>Локальные обновления Windows</h2><p>${installHint}</p>
+  return dataSection("updates", "Локальные обновления Windows", `<p>${installHint}</p>
     <p class="hint">Папка обновлений · <span id="update-source">${safe(source)}</span></p>
     <div class="panel-actions"><button type="button" class="button primary" data-action="check-app-update"${disabled}>Проверить в папке</button>
-    <button type="button" class="button" data-action="choose-update-source"${disabled}>Выбрать папку</button>${preferenceButtons("source")}</div></section>`;
+    <button type="button" class="button" data-action="choose-update-source"${disabled}>Выбрать папку</button>${preferenceButtons("source")}</div>`, true);
 }
 
 function setUpdateBusy(busy) {
   updateBusy = busy;
+  if (!busy) resumeCatalogRefresh();
   for (const button of document.querySelectorAll('[data-action="check-stable"], [data-action="check-app-update"], [data-action="choose-update-source"]')) {
     button.disabled = busy;
   }
@@ -331,7 +573,7 @@ async function checkStable() {
     if (release.status === "notConfigured") {
       showUpdateState(view, "Стабильные обновления появятся после публикации приложения на GitHub.");
     } else if (release.status === "current") {
-      showUpdateState(view, "Новых стабильных версий нет.");
+      showUpdateState(view, "Последняя стабильная версия на GitHub — " + release.version + ". Обновление не требуется.");
     } else if (release.status === "available") {
       const notice = "Доступна стабильная версия " + release.version + ". Размер загрузки — " + updateSize(release.size) + ".";
       if (!hasHost) {
@@ -391,7 +633,9 @@ async function useUpdater(hostAction) {
 }
 
 function render() {
+  if (page !== "data") driveNameView = null;
   for (const button of document.querySelectorAll(".navigation button")) {
+    if (button.dataset.action === "nav") button.disabled = !database && button.dataset.key !== "data";
     if (button.dataset.key === page) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
@@ -436,16 +680,21 @@ function reload(items, redraw = true) {
 }
 
 async function writeLocal(operation) {
+  if (openingList) throw new Error("Список открывается. Повтори действие после загрузки.");
   if (localSaving) throw new Error("Сохраняется предыдущая запись.");
   localSaving = true;
   refreshHistoryButtons();
   try {
-    reload(await operation());
-    clearTimeout(syncTimer);
-    if (syncLink) syncTimer = setTimeout(() => sync(), 1500);
+    const before = events.length;
+    const saved = await operation();
+    if (saved.length !== before) cloudChanged();
+    reload(saved);
+    if (folderLink || syncLink) folderSyncPending = true;
+    scheduleSavedSync();
   } finally {
     localSaving = false;
     refreshHistoryButtons();
+    resumeCatalogRefresh();
   }
 }
 
@@ -471,6 +720,8 @@ function openModal(title, body, submitLabel, onSubmit, extra = "") {
     attachDraftHistory(form);
     form.addEventListener("submit", async event => {
       event.preventDefault();
+      if (savingForm || openingList) return;
+      savingForm = true;
       const error = form.querySelector(".form-error");
       const button = form.querySelector('[type="submit"]');
       button.disabled = true;
@@ -482,6 +733,7 @@ function openModal(title, body, submitLabel, onSubmit, extra = "") {
         error.textContent = failure.message;
         error.hidden = false;
       } finally {
+        savingForm = false;
         button.disabled = false;
       }
     });
@@ -531,7 +783,7 @@ function deleteExpense(id) {
 }
 
 function rosterCategoryOptions(selectedRole) {
-  return [...state.categories, ["unset", { name: categoryName(state, "unset") }]].map(([role, category]) =>
+  return selectedValueButton + [...state.categories, ["unset", { name: categoryName(state, "unset") }]].map(([role, category]) =>
     `<option value="${safe(role)}"${selectedRole === role ? " selected" : ""}>${safe(category.name)}</option>`).join("");
 }
 
@@ -729,7 +981,9 @@ function resolveConflict(index) {
 async function importExcel(file) {
   if (hasLedgerEntries()) throw new Error("Перенос Excel доступен при первом заполнении пустой базы.");
   message("Читаем Excel…");
+  const owner = database;
   const parsed = await importWorkbook(file);
+  if (owner !== database || openingList) return;
   openModal("Перенос из Excel", `<p>${quantity(parsed.people, "участник", "участника", "участников")} · ${quantity(parsed.months, "месяц", "месяца", "месяцев")} · ${quantity(parsed.expenses, "расход", "расхода", "расходов")}</p>
     <div class="note">Собрано ${money(parsed.received)}<br>Потрачено ${money(parsed.spent)}<br>Остаток ${money(parsed.balance)}</div>
     <p class="hint">${parsed.waived} отметок «–» перенесены как освобождения от взноса. Участники последнего заполненного месяца остаются в составе до указанной даты ухода.</p>`,
@@ -749,86 +1003,193 @@ function updateSync(text = "") {
   if (info) info.textContent = (syncLink?.label || "Файл не выбран") + (syncMessage ? " · " + syncMessage : "");
 }
 
-async function sync(manual = false) {
-  if (!syncLink || syncing || changingPreference || localSaving || !database) return;
-  syncing = true;
-  updateSync("Обновляется…");
+function sync(manual = false) {
+  if (syncing) return syncing;
+  if (!hasHost || !catalog || !(syncLink || folderLink || lifecycleFileSync) || changingPreference || localSaving || openingList || driveBusy) return;
+  clearTimeout(syncTimer);
+  syncTimer = null;
+  folderSyncPending = false;
+  refreshControls.setBusy(true);
+  syncing = (async () => {
+    if (folderLink) await syncFolderLists(manual);
+    if ((!folderLink && syncLink) || lifecycleFileSync) await syncCurrentList(manual && !folderLink);
+  })().finally(() => {
+    syncing = null;
+    refreshControls.setBusy(driveBusy);
+    autoCloud.resume();
+    if (folderSyncPending && !changingPreference) scheduleSavedSync();
+  });
+  return syncing;
+}
+
+function scheduleSavedSync() {
+  clearTimeout(syncTimer);
+  if (syncLink || folderLink || lifecycleFileSync) syncTimer = setTimeout(() => { syncTimer = null; void sync(); }, AUTO_SYNC_DELAY_MS);
+}
+
+function updateFolderStatus(text, warnings) {
+  folderMessage = text;
+  folderWarnings = warnings;
+  const status = document.querySelector("#folder-status");
+  if (status) status.textContent = text;
+  const details = document.querySelector("#folder-warnings");
+  if (details) details.innerHTML = folderWarningDetails();
+}
+
+async function syncFolderLists(manual) {
   try {
-    let matched = false;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const ifHash = syncedCount === events.length ? syncedHash : "";
-      const remote = await hostCall("readSync", ifHash ? { ifHash } : {});
-      if (remote.unchanged && ifHash && remote.hash === ifHash) {
-        const latest = await database.read();
-        if (latest.length === syncedCount) {
-          matched = true;
-          break;
-        }
-        reload(latest, !dialog.open);
-        syncedHash = "";
-        continue;
-      }
-      const old = readBackup(remote.text);
-      const updated = await database.append(old);
-      if (updated.length !== events.length) reload(updated, !dialog.open);
-      if (updated.length > old.length) {
-        const text = backupText(updated);
-        if (new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) throw new Error("Файл синхронизации превышает 16 МБ.");
-        const saved = await hostCall("writeSync", { text, hash: remote.hash });
-        if (saved?.changed) {
-          syncedHash = "";
-          continue;
-        }
-        syncedHash = saved?.hash || "";
-      } else {
-        syncedHash = remote.hash;
-      }
-      syncedCount = updated.length;
-      matched = true;
-      break;
+    if (manual || !folderMessage) updateFolderStatus("Сверяются списки…", []);
+    const { lists, warnings, changedIds } = await folderEngine.run(folderLink);
+    await refreshSyncedLists(changedIds);
+    updateFolderStatus(`Сверка ${formatDate(Date.now())} · списков сверено: ${lists}`, warnings);
+    if (manual) message(warnings.length ? "Часть файлов требует внимания." : "Списки сверены.", Boolean(warnings.length));
+  } catch (error) {
+    updateFolderStatus(error.message || "Не удалось сверить папку.", []);
+    if (manual) showError(error);
+  }
+}
+
+async function refreshSyncedLists(changedIds) {
+  if (!changedIds.length) return;
+  await reconcileCatalog();
+  if (activeList && changedIds.includes(activeList.id)) {
+    const owner = database;
+    const latest = await owner.read();
+    if (database === owner && latest !== events) reload(latest, !dialog.open);
+  }
+}
+
+function chooseFolder() {
+  openModal("Подключить папку всех списков?", `<p>Все списки с этого устройства будут сохранены в выбранной папке. Списки из папки появятся в «Кассе».</p>
+    <p class="hint">На другом устройстве выбери ту же папку. У каждого, кто имеет к ней доступ, будут видны участники и суммы.</p>`,
+    "Подключить папку", () => changeFolder("choose"));
+}
+
+async function changeFolder(direction) {
+  if (openingList || changingPreference || localSaving || driveBusy) throw new Error("Дождись завершения текущего действия.");
+  changingPreference = true;
+  try {
+    if (syncing) await syncing;
+    if (direction === "choose") {
+      const selected = await hostCall("folderChoose", { provider: cloudProvider || "onedrive" });
+      if (!selected) return;
+      folderLink = selected;
+    } else {
+      if (direction === "unlink") await hostCall("folderUnlink");
+      else await hostCall("folderStep", { direction });
+      folderLink = await hostCall("folderInfo");
     }
-    if (!matched) throw new Error("Файл меняется на другом устройстве. Обнови ещё раз.");
-    updateSync("Последнее обновление " + formatDate(Date.now()));
-    if (manual) message("Копии сверены.");
+    folderHistory = await hostCall("folderHistory").catch(() => ({}));
+    folderSyncPending = false;
+    folderMessage = syncMessage = "";
+    folderWarnings = [];
+    scheduleRefresh();
+  } finally {
+    changingPreference = false;
+    resumeCatalogRefresh();
+    if (page === "data") render();
+  }
+  if (folderLink) await sync(true);
+  else if (syncLink) void sync();
+}
+
+async function syncCurrentList(manual) {
+  if (manual) updateSync("Сверяем файл…");
+  try {
+    const result = await singleEngine.run(folderLink ? null : activeList?.id || null);
+    await refreshSyncedLists(result.changedIds);
+    const warning = result.warnings.join(" · ");
+    const notice = warning || "Последняя сверка " + formatDate(Date.now());
+    if (syncLink) updateSync(notice);
+    if (manual) message(warning || "Файл сверен.", Boolean(warning));
+    if (warning && !syncLink) { folderWarnings = [...new Set([...folderWarnings, ...result.warnings])]; updateFolderStatus(folderMessage, folderWarnings); }
   } catch (error) {
     updateSync(error.message);
     if (manual) showError(error);
-  } finally {
-    syncing = false;
   }
 }
 
 async function refreshPreferenceHistory() {
-  nativeHistory = await hostCall("preferenceHistory").catch(() => null) || {};
+  const owner = activeList;
+  const history = await hostCall("preferenceHistory", { listId: owner?.id || "default" }).catch(() => null);
+  if (owner === activeList) nativeHistory = history || {};
 }
 
 async function changePreference(setting, direction) {
   if (changingPreference || (setting === "sync" ? syncing : updateBusy)) throw new Error("Дождись завершения текущего действия.");
   changingPreference = true;
   try {
-    if (direction === "link") {
-      const selected = await hostCall("linkSync");
-      if (!selected) return;
-      syncLink = selected;
-    } else if (direction === "unlink") {
-      await hostCall("unlinkSync");
+    if (direction === "unlink") {
+      await hostCall("unlinkSync", { listId: activeList.id });
       syncLink = null;
     } else {
-      await hostCall("stepPreference", { setting, direction });
-      if (setting === "sync") syncLink = await hostCall("syncInfo");
+      await hostCall("stepPreference", { listId: activeList?.id || "default", setting, direction });
+      if (setting === "sync") syncLink = await hostCall("syncInfo", { listId: activeList.id });
       else updateInfo = await hostCall("updateInfo");
     }
     if (setting === "sync") {
-      syncMessage = syncedHash = "";
-      syncedCount = -1;
+      syncMessage = "";
+      singleEngine.invalidate(activeList.id);
       scheduleRefresh();
     }
     await refreshPreferenceHistory();
   } finally {
     changingPreference = false;
+    resumeCatalogRefresh();
     if (page === "data") render();
   }
   if (setting === "sync" && syncLink) await sync(true);
+}
+
+function discardCloudSelection() {
+  const ticket = pendingCloud?.ticket;
+  pendingCloud = null;
+  if (ticket) void hostCall("cloudCancel", { ticket }).catch(() => {});
+}
+
+async function connectCloudFile(create) {
+  if (changingPreference || openingList || localSaving) return;
+  const provider = cloudProvider;
+  changingPreference = true;
+  try {
+    if (syncing) await syncing;
+    if (create) {
+      const text = backupText(await database.read(), activeList, activeList.listLifecycle);
+      if (new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) throw new Error("Копия превышает 16 МБ.");
+      const link = await hostCall("cloudCreate", {
+        provider, listId: activeList.id, text, filename: listFilename(activeList) + ".json"
+      });
+      if (!link) return;
+      syncLink = link;
+      rememberCloud(activeList.id, provider);
+      syncMessage = "";
+      singleEngine.invalidate(activeList.id);
+      scheduleRefresh();
+      await refreshPreferenceHistory();
+    } else {
+      const file = await hostCall("cloudPick", { provider });
+      if (!file) return;
+      try {
+        const backup = readListBackup(file.text);
+        const note = backup.listLifecycle % 2 === 1 ? "В файле список отмечен для удаления. При загрузке будет учтена эта отметка." :
+          "«Касса» будет сверять этот список с выбранным файлом.";
+        openModal("Подключить список «" + backup.list.name + "»?", `<p>${safe(note)}</p><p class="hint">${safe(file.label)}</p>`, "Подключить", async () => {
+          await receiveListBackup(backup, { ticket: file.ticket, provider, list: backup.list });
+          pendingCloud = null;
+        });
+        pendingCloud = { ticket: file.ticket };
+      } catch (error) {
+        void hostCall("cloudCancel", { ticket: file.ticket }).catch(() => {});
+        throw error;
+      }
+      return;
+    }
+  } finally {
+    changingPreference = false;
+    resumeCatalogRefresh();
+    if (page === "data") render();
+  }
+  await sync(true);
 }
 
 function selectPeriod(value, toMonthPage = false, follow = false) {
@@ -865,7 +1226,12 @@ const actions = {
   history,
   category: editCategory,
   "category-rate": editCategoryRate,
-  "show-categories": () => { page = "data"; render(); main.querySelector("#categories").scrollIntoView(); },
+  "show-categories": () => {
+    page = "data";
+    openDataSections.add("settings");
+    render();
+    main.querySelector("#categories")?.scrollIntoView({ block: "center" });
+  },
   resolve: resolveConflict,
   close: () => dialog.close(),
   "add-term": () => modal.querySelector("#terms")?.insertAdjacentHTML("beforeend", periodFields({ from: rosterAsOf().slice(0, 7), to: null, role: "junior" })),
@@ -876,12 +1242,25 @@ const actions = {
   "pick-xlsx": () => excelInput.click(),
   "pick-json": () => jsonInput.click(),
   export: async () => {
-    const text = backupText(await database.read());
+    const list = activeList;
+    const text = backupText(await database.read(), list, list.listLifecycle);
     if (new TextEncoder().encode(text).length > MAX_BACKUP_BYTES) throw new Error("Копия превышает 16 МБ.");
-    const saved = await saveDownload("Kassa-" + todayMonth() + ".json", text);
+    const saved = await saveDownload(listFilename(list) + "-" + todayMonth() + ".json", text);
     if (saved) message("Копия сохранена.");
   },
-  "link-sync": () => changePreference("sync", "link"),
+  "cloud-create": () => connectCloudFile(true),
+  "cloud-open": () => connectCloudFile(false),
+  "folder-choose": chooseFolder,
+  "folder-sync": () => sync(true),
+  "drive-sign-in": () => driveAction("login"),
+  "drive-sync": () => autoCloud.syncNow(driveProvider),
+  "drive-name": toggleDriveName,
+  "drive-sign-out": () => driveAction("logout"),
+  "new-list": createListDialog,
+  "remove-list": removeListDialog,
+  "restore-list": restoreList,
+  "folder-step": key => changeFolder(key),
+  "folder-unlink": () => changeFolder("unlink"),
   "step-preference": key => changePreference(...key.split("/")),
   "sync-now": () => sync(true),
   "choose-update-source": () => useUpdater("chooseUpdateSource"),
@@ -891,11 +1270,13 @@ const actions = {
   "unlink-sync": () => changePreference("sync", "unlink")
 };
 
+const catalogActions = new Set(["nav", "new-list", "restore-list", "pick-json", "drive-sign-in", "drive-sync", "drive-sign-out", "drive-name", "folder-choose", "folder-sync", "folder-step", "folder-unlink", "check-app-update", "choose-update-source", "step-preference"]);
 document.addEventListener("click", event => {
   const button = event.target.closest("button[data-action]");
   if (!button || button.disabled) return;
   const name = button.dataset.action;
-  if (!database && name !== "check-stable" && name !== "install-stable" && name !== "close") return;
+  if (openingList) return;
+  if (!database && name !== "check-stable" && name !== "install-stable" && name !== "close" && !(catalog && catalogActions.has(name))) return;
   Promise.resolve().then(() => actions[name]?.(button.dataset.key, button)).catch(showError);
 });
 
@@ -924,7 +1305,28 @@ main.addEventListener("wheel", event => {
   if (focused) main.querySelector("#period")?.focus({ preventScroll: true });
 }, { passive: false });
 
+main.addEventListener("toggle", event => {
+  const section = event.target;
+  if (!section.dataset.section || !main.contains(section)) return;
+  if (section.open) openDataSections.add(section.dataset.section);
+  else openDataSections.delete(section.dataset.section);
+}, true);
+
 main.addEventListener("change", async event => {
+  if (event.target.id === "drive-provider" && Object.hasOwn(driveAccounts, event.target.value)) {
+    driveNameView = null;
+    driveProvider = event.target.value;
+    try { localStorage.setItem("kassa.drive-provider", driveProvider); } catch { /* Optional UI preference. */ }
+    autoCloud.resume();
+    refreshDrivePanel();
+    main.querySelector("#drive-provider")?.focus({ preventScroll: true });
+    return;
+  }
+  if (event.target.id === "cloud-provider") {
+    cloudProvider = event.target.value;
+    main.querySelector("#cloud-instructions").textContent = cloudInstructions(cloudProvider, hasWindowsHost);
+    return;
+  }
   if (event.target.id === "roster-date") {
     try { chooseRosterDate(event.target.value); } catch (error) {
       event.target.value = rosterAsOf();
@@ -975,21 +1377,56 @@ excelInput.addEventListener("change", async () => {
   excelInput.value = "";
   if (file) await importExcel(file).catch(showError);
 });
+async function receiveListBackup(backup, cloud = null) {
+  if (backup.listLifecycle) {
+    const archive = await connectDatabase(backup.list.id);
+    let entry;
+    try {
+      await archive.append(backup.events, "загрузка копии", "merge");
+      entry = await catalog.mergeLifecycle(backup.list, backup.listLifecycle);
+      cloudChanged();
+    } finally { archive.close(); }
+    if (removedListState(entry)) {
+      if (cloud) {
+        await hostCall("cloudBind", { ticket: cloud.ticket, listId: entry.id });
+        rememberCloud(entry.id, cloud.provider);
+        singleEngine.invalidate(entry.id);
+      }
+      await reconcileCatalog();
+      if (cloud) scheduleSavedSync();
+      message("Копия сохранена. Список находится в разделе «Скрытые и удалённые».");
+      return;
+    }
+  }
+  await openList(() => catalog.ensure(backup.list), { imported: backup.listLifecycle ? [] : backup.events, fromForm: true, cloud });
+  if (!backup.listLifecycle) cloudChanged();
+  message((cloud ? "Подключён список «" : "Копия открыта в списке «") + activeList.name + "».");
+}
+
 jsonInput.addEventListener("change", async () => {
   const file = jsonInput.files[0];
   jsonInput.value = "";
   if (!file) return;
   try {
     if (file.size > MAX_BACKUP_BYTES) throw new Error("Копия превышает 16 МБ.");
-    const additions = readBackup(await file.text());
-    await commit(additions, "загрузка копии", "merge");
-    message("Копия объединена с локальной базой.");
+    const owner = database;
+    const backup = readListBackup(await file.text());
+    if (owner !== database || openingList) return;
+    if (!backup.listLifecycle && backup.list.id === activeList?.id) {
+      await commit(backup.events, "загрузка копии", "merge");
+      message("Копия объединена со списком «" + activeList.name + "».");
+      return;
+    }
+    const exists = availableLists.some(list => list.id === backup.list.id);
+    const detail = backup.listLifecycle % 2 === 1 ? "Копия содержит отметку удаления. Список будет помещён в корзину, если на устройстве нет более нового восстановления."
+      : exists ? "Записи из копии будут добавлены к сохранённым на устройстве." : "Записи будут загружены в отдельный список.";
+    openModal("Загрузить копию «" + backup.list.name + "»?", `<p>${safe(detail)}</p>`, "Загрузить", () => receiveListBackup(backup));
   } catch (error) { showError(error); }
 });
 function refreshOnWake() {
   if (document.hidden) return;
   refreshVisiblePeriod();
-  void sync();
+  if (!syncTimer) void sync();
 }
 
 function onHistoryBackdrop(event) {
@@ -1012,13 +1449,23 @@ dialog.addEventListener("click", event => {
 dialog.addEventListener("close", () => {
   pressedBackdrop = false;
   if (dialog.open) return;
+  discardCloudSelection();
   modal.replaceChildren();
   if (deferredRender) {
     deferredRender = false;
     render();
   }
 });
-document.addEventListener("visibilitychange", () => { refreshOnWake(); scheduleRefresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && driveNameView) {
+    driveNameView = null;
+    refreshDriveIdentity();
+  }
+  refreshOnWake();
+  if (!document.hidden) autoCloud.resume();
+  scheduleRefresh();
+});
+window.addEventListener("online", () => autoCloud.resume(true));
 window.addEventListener("focus", refreshVisiblePeriod);
 function scheduleRefresh() {
   clearTimeout(refreshTimer);
@@ -1028,29 +1475,223 @@ function scheduleRefresh() {
   refreshTimer = setTimeout(() => {
     refreshOnWake();
     scheduleRefresh();
-  }, syncLink ? Math.min(30_000, midnight - now) : midnight - now);
+  }, syncLink || folderLink || lifecycleFileSync ? Math.min(30_000, midnight - now) : midnight - now);
 }
 scheduleRefresh();
 enableUndoShortcuts();
 attachChartCursors(main);
 
-try {
-  database = await connectDatabase();
-  reload(await database.read());
-  database.onChange(async () => {
-    try { reload(await database.read(), !dialog.open); } catch (error) { showError(error); }
+async function refreshListOptions() {
+  const [lists, removed, entries] = await Promise.all([catalog.all(), catalog.removed(), catalog.syncEntries()]);
+  availableLists = lists;
+  if (activeList) activeList = lists.find(item => item.id === activeList.id) || activeList;
+  removedLists = removed;
+  lifecycleFileSync = hasHost && entries.some(entry => entry.listLifecycle);
+  listPicker.render(lists, activeList?.id || "");
+}
+
+function resumeCatalogRefresh() {
+  refreshControls.update();
+  autoCloud.resume();
+  if (!catalogRefreshPending || openingList || changingPreference || updateBusy || localSaving) return;
+  catalogRefreshPending = false;
+  void reconcileCatalog().catch(showError);
+}
+
+async function reconcileCatalog() {
+  await refreshListOptions();
+  if (openingList || changingPreference || updateBusy || localSaving) {
+    catalogRefreshPending = true;
+    return;
+  }
+  if (availableLists.length && (!activeList || !availableLists.some(item => item.id === activeList.id))) {
+    if (dialog.open) dialog.close();
+    await openList(() => catalog.selected(), { fromForm: true, remember: false, afterSync: true });
+  } else if (!availableLists.length) {
+    if (activeList && dialog.open) dialog.close();
+    database?.close();
+    database = activeList = syncLink = null;
+    events = [];
+    state = ledger([]);
+    page = "data";
+    listPicker.render([], "");
+    listPicker.setBusy(false);
+    refreshHistoryButtons();
+    render();
+    scheduleRefresh();
+  } else if (page === "data") {
+    if (dialog.open) deferredRender = true;
+    else render();
+  }
+}
+
+function removeListDialog(id) {
+  const list = availableLists.find(item => item.id === id);
+  if (!list) return;
+  openModal("Удалить список «" + list.name + "»?", `<fieldset class="removal-options"><legend>Где убрать список?</legend>
+    <label><input type="radio" name="scope" value="device" checked><span>Только на этом устройстве<small>Список можно вернуть в разделе «Скрытые и удалённые».</small></span></label>
+    <label><input type="radio" name="scope" value="everywhere"><span>На всех устройствах<small>Список переместится в корзину. Другие устройства получат это изменение при следующей синхронизации.</small></span></label></fieldset>`,
+    "Скрыть на устройстве", async data => {
+      if (driveBusy || changingPreference || localSaving) throw new Error("Дождись завершения текущего действия.");
+      if (syncing) await syncing;
+      const global = data.get("scope") === "everywhere";
+      if (global) {
+        await catalog.trash(id);
+        cloudChanged();
+      } else await catalog.hide(id);
+      await reconcileCatalog();
+      if (global) scheduleSavedSync();
+      message(global ? "Список перемещён в корзину." : "Список скрыт на этом устройстве.");
+    });
+  const form = modal.querySelector("form");
+  form.addEventListener("change", () => {
+    form.querySelector("[type=submit]").textContent = form.elements.scope.value === "everywhere" ? "Переместить в корзину" : "Скрыть на устройстве";
   });
+}
+
+async function restoreList(id) {
+  if (driveBusy || changingPreference || localSaving) throw new Error("Дождись завершения текущего действия.");
+  if (syncing) await syncing;
+  const wasTrashed = removedLists.some(list => list.id === id && list.state === "trashed");
+  await openList(async () => {
+    const list = await catalog.restore(id);
+    if (wasTrashed) cloudChanged();
+    return list;
+  }, { fromForm: true });
+  await refreshListOptions();
+  scheduleSavedSync();
+  render();
+  message("Список «" + activeList.name + "» восстановлен.");
+}
+
+function createListDialog() {
+  openModal("Новый список", '<label class="label">Название списка<input name="listName" maxlength="80" required autofocus autocomplete="off"></label>',
+    "Создать", async data => {
+      await openList(async () => {
+        const list = await catalog.create(data.get("listName"));
+        cloudChanged();
+        return list;
+      }, { fromForm: true });
+      message("Список «" + activeList.name + "» создан.");
+    });
+}
+
+async function openList(getList, { fromForm = false, imported = null, remember = true, cloud = null, afterSync = false } = {}) {
+  if (openingList || localSaving || changingPreference || updateBusy || (savingForm && !fromForm)) {
+    throw new Error("Дождись завершения текущего действия.");
+  }
+  openingList = true;
+  listPicker.setBusy(true);
+  main.inert = true;
+  main.setAttribute("aria-busy", "true");
+  let nextDatabase;
+  const firstOpen = !database;
+  try {
+    const pendingSave = Boolean(syncTimer);
+    clearTimeout(syncTimer);
+    syncTimer = null;
+    if (syncing && !afterSync) await syncing;
+    if (pendingSave && syncLink && !folderLink && !afterSync) await syncCurrentList(false);
+    let nextLink;
+    if (cloud) {
+      const existing = (await catalog.syncEntries()).find(entry => entry.id === cloud.list.id);
+      if (existing && removedListState(existing)) throw new Error("Сначала верни список в разделе «Скрытые и удалённые».");
+      nextDatabase = await connectDatabase(cloud.list.id);
+      collectEvents(await nextDatabase.read(), imported);
+      nextLink = await hostCall("cloudBind", { ticket: cloud.ticket, listId: cloud.list.id });
+      rememberCloud(cloud.list.id, cloud.provider);
+    }
+    const list = await getList();
+    if (!list) throw new Error("Список не найден.");
+    if (!nextDatabase) nextDatabase = await connectDatabase(list.id);
+    if (!cloud && hasHost) nextLink = await hostCall("syncInfo", { listId: list.id }).catch(() => null);
+    const lists = await catalog.all();
+    if (imported) await nextDatabase.append(imported, "загрузка копии", "merge");
+    const records = await nextDatabase.read();
+    if (remember) await catalog.select(list.id);
+    const previous = database;
+    database = nextDatabase;
+    activeList = list;
+    cloudProvider = cloud?.provider || preferredCloud(list.id);
+    availableLists = lists;
+    nextDatabase = null;
+    previous?.close();
+    const boundDatabase = database;
+    async function readChanges() {
+      if (database !== boundDatabase) return;
+      try {
+        const latest = await boundDatabase.read();
+        if (database === boundDatabase && latest !== events) reload(latest, !dialog.open);
+      } catch (error) { if (database === boundDatabase) showError(error); }
+    }
+    database.onChange(readChanges);
+    syncLink = nextLink;
+    if (cloud) singleEngine.invalidate(list.id);
+    syncMessage = "";
+    nativeHistory = {};
+    followCurrent = true;
+    allMonths = false;
+    rosterFilter = "all";
+    filter = searched = rosterDate = infographicYear = "";
+    wheelDelta = lastMonthWheel = 0;
+    toast.hidden = true;
+    listPicker.render(availableLists, list.id);
+    reload(records);
+    // Include edits from another window committed between our first read and subscription.
+    await readChanges();
+    window.scrollTo(0, 0);
+    if (hasHost) {
+      await refreshPreferenceHistory();
+      if (page === "data") render();
+    }
+  } finally {
+    nextDatabase?.close();
+    openingList = false;
+    resumeCatalogRefresh();
+    listPicker.setBusy(!catalog);
+    main.inert = false;
+    main.setAttribute("aria-busy", "false");
+    scheduleRefresh();
+  }
+  if (afterSync) return;
+  if (folderLink) {
+    if (firstOpen || fromForm || folderSyncPending) void sync();
+  } else if (syncLink) void sync();
+}
+
+try {
+  catalog = await connectCatalog();
   if (hasHost) {
-    void refreshPreferenceHistory().then(() => { if (page === "data" && !dialog.open) render(); });
-    if (hasWindowsHost) {
-      void hostCall("updateInfo").then(info => {
-        updateInfo = info;
-        if (page === "data" && !dialog.open) render();
+    folderEngine = createFolderSync({ hostCall, catalog, connectDatabase });
+    singleEngine = createSingleFileSync({ hostCall, catalog, connectDatabase });
+    for (const [id, account] of Object.entries(driveAccounts)) {
+      account.engine = account.factory({ hostCall, catalog, connectDatabase });
+      account.statusReady = hostCall(id + "Status").then(session => {
+        if (!account.sessionTouched) {
+          account.session = session || {};
+          if (session?.connected === false) autoCloud.forget(id);
+        }
+        if (id === driveProvider) refreshDrivePanel();
+        autoCloud.resume();
       }).catch(() => {});
     }
-    syncLink = await hostCall("syncInfo").catch(() => null);
-    scheduleRefresh();
-    if (syncLink) sync();
+    [folderLink, folderHistory] = await Promise.all([
+      hostCall("folderInfo").catch(error => { folderMessage = error.message; return null; }),
+      hostCall("folderHistory").catch(() => ({}))
+    ]);
+  }
+  await refreshListOptions();
+  if (availableLists.length) await openList(() => catalog.selected(), { remember: false });
+  else { await reconcileCatalog(); void sync(); }
+  syncReady = true;
+  refreshControls.update();
+  autoCloud.resume();
+  catalog.onChange(() => { void reconcileCatalog().catch(showError); });
+  if (hasWindowsHost) {
+    void hostCall("updateInfo").then(info => {
+      updateInfo = info;
+      if (page === "data" && !dialog.open) render();
+    }).catch(() => {});
   }
 } catch (error) {
   main.setAttribute("aria-busy", "false");
