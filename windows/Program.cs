@@ -1,0 +1,369 @@
+using System.Buffers;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+internal static class Program
+{
+    [STAThread]
+    private static void Main()
+    {
+        ApplicationConfiguration.Initialize();
+        Application.Run(new KassaWindow());
+    }
+}
+
+internal sealed class KassaWindow : Form
+{
+    private const int FileLimit = 16 * 1024 * 1024;
+    private const uint DwmCaptionColor = 35;
+    private const uint DwmCaptionTextColor = 36;
+    private const int DwmDefaultColor = -1;
+    private const string Origin = "https://kassa.local/index.html";
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+    private readonly string _profile = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KassaLedger");
+    private readonly WebView2 _view = new() { Dock = DockStyle.Fill };
+    private readonly SemaphoreSlim _sync = new(1, 1);
+    private readonly SemaphoreSlim _update = new(1, 1);
+    private readonly CancellationTokenSource _closing = new();
+    private readonly KassaUpdates _updates;
+    private readonly PathPreference _syncFile;
+    private readonly PathPreference _sourceFolder;
+
+    public KassaWindow()
+    {
+        _updates = new KassaUpdates(_profile);
+        _syncFile = new PathPreference(Path.Combine(_profile, "sync-link.txt"));
+        _sourceFolder = new PathPreference(_updates.SourceSetting);
+        Icon = new Icon(typeof(KassaWindow), "fox.ico");
+        Text = "Список Ниггадяев";
+        MinimumSize = new Size(420, 520);
+        Size = new Size(1320, 900);
+        StartPosition = FormStartPosition.CenterScreen;
+        Controls.Add(_view);
+        Shown += async (_, _) => await StartAsync();
+        FormClosed += (_, _) => _closing.Cancel();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        ApplyCaptionColors();
+    }
+
+    protected override void OnSystemColorsChanged(EventArgs e)
+    {
+        base.OnSystemColorsChanged(e);
+        if (IsHandleCreated) ApplyCaptionColors();
+    }
+
+    private void ApplyCaptionColors()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000)) return;
+
+        var highContrast = SystemInformation.HighContrast;
+        var caption = highContrast ? DwmDefaultColor : ColorTranslator.ToWin32(Color.FromArgb(213, 229, 224));
+        var text = highContrast ? DwmDefaultColor : ColorTranslator.ToWin32(Color.FromArgb(23, 47, 50));
+        if (DwmSetWindowAttribute(Handle, DwmCaptionColor, ref caption, sizeof(int)) == 0)
+            _ = DwmSetWindowAttribute(Handle, DwmCaptionTextColor, ref text, sizeof(int));
+    }
+
+    [DllImport("dwmapi.dll", ExactSpelling = true)]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, uint attribute, ref int value, uint size);
+
+    private async Task StartAsync()
+    {
+        try
+        {
+            Directory.CreateDirectory(_profile);
+            _updates.CleanCache();
+            var assets = Path.Combine(_profile, "assets");
+            Directory.CreateDirectory(assets);
+            using (var stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Kassa.index.html")
+                ?? throw new InvalidOperationException("Не найдены файлы приложения."))
+            using (var data = new MemoryStream())
+            {
+                stream.CopyTo(data);
+                AtomicWrite(Path.Combine(assets, "index.html"), data.ToArray());
+            }
+            var environment = await CoreWebView2Environment.CreateAsync(userDataFolder: Path.Combine(_profile, "webview"));
+            await _view.EnsureCoreWebView2Async(environment);
+            var browser = _view.CoreWebView2;
+            browser.Settings.AreDevToolsEnabled = false;
+            browser.Settings.AreDefaultContextMenusEnabled = false;
+            browser.Settings.IsStatusBarEnabled = false;
+            browser.SetVirtualHostNameToFolderMapping("kassa.local", assets, CoreWebView2HostResourceAccessKind.Deny);
+            browser.NavigationStarting += (_, args) => { args.Cancel = !String.Equals(args.Uri, Origin, StringComparison.Ordinal); };
+            browser.NewWindowRequested += (_, args) => { args.Handled = true; };
+            browser.WebMessageReceived += OnMessage;
+            browser.Navigate(Origin);
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(this, "Не удалось запустить приложение.\n" + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            Close();
+        }
+    }
+
+    private async void OnMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
+    {
+        if (!String.Equals(args.Source, Origin, StringComparison.Ordinal)) return;
+        string? id = null;
+        try
+        {
+            using var request = JsonDocument.Parse(args.WebMessageAsJson);
+            var root = request.RootElement;
+            id = root.GetProperty("id").GetString();
+            if (String.IsNullOrEmpty(id) || id.Length > 80) return;
+            var result = await HandleAsync(root.GetProperty("action").GetString(), root);
+            try
+            {
+                Reply(new { id, ok = true, data = result });
+            }
+            finally
+            {
+                if (result is KassaUpdates.UpdateResult { Status: "started" } && !IsDisposed)
+                    BeginInvoke(new Action(Close));
+            }
+        }
+        catch (Exception error)
+        {
+            if (id is not null) Reply(new { id, ok = false, error = FriendlyError(error) });
+        }
+    }
+
+    private void Reply(object payload)
+    {
+        if (!IsDisposed && _view.CoreWebView2 is { } browser)
+            browser.PostWebMessageAsJson(JsonSerializer.Serialize(payload));
+    }
+
+    private async Task<object?> HandleAsync(string? action, JsonElement root)
+    {
+        switch (action)
+        {
+            case "updateInfo":
+                return UpdateInfo();
+            case "preferenceHistory":
+                return PreferenceHistory();
+            case "stepPreference":
+                var direction = root.GetProperty("direction").GetString();
+                switch (root.GetProperty("setting").GetString())
+                {
+                    case "sync": await ChangeSyncFile(() => _syncFile.Step(direction, ValidateSyncFile)); break;
+                    case "source": ChangeUpdateFolder(() => _sourceFolder.Step(direction, ValidateFolder)); break;
+                    default: throw new InvalidOperationException("Неизвестная настройка.");
+                }
+                return PreferenceHistory();
+            case "chooseUpdateSource":
+                using (var picker = new FolderBrowserDialog
+                {
+                    Description = "Выбери папку с установщиками",
+                    UseDescriptionForTitle = true,
+                    InitialDirectory = _updates.Source,
+                    ShowNewFolderButton = false,
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return null;
+                    if (!String.Equals(picker.SelectedPath, _updates.Source, StringComparison.OrdinalIgnoreCase))
+                        ChangeUpdateFolder(() => _sourceFolder.Choose(picker.SelectedPath, ValidateFolder));
+                    return UpdateInfo();
+                }
+            case "checkUpdate":
+            case "installStableUpdate":
+                if (!_update.Wait(0)) throw new InvalidOperationException("Проверка обновлений уже идёт.");
+                try
+                {
+                    var version = Assembly.GetExecutingAssembly().GetName().Version
+                        ?? throw new InvalidOperationException("Не удалось определить версию приложения.");
+                    if (action == "installStableUpdate")
+                        return await _updates.InstallStableAsync(root.GetProperty("tag").GetString(), version, _closing.Token);
+                    return await _updates.CheckAsync(this, version);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    throw new InvalidOperationException("Не удалось прочитать папку или скопировать установщик. Проверь доступ к файлу.", error);
+                }
+                finally { _update.Release(); }
+            case "syncInfo":
+                return LinkInfo();
+            case "linkSync":
+                using (var picker = new OpenFileDialog
+                {
+                    Title = "Выбери общий файл списка",
+                    Filter = "Копия данных (*.json)|*.json",
+                    CheckFileExists = true,
+                    Multiselect = false
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return null;
+                    var selected = picker.FileName;
+                    await ChangeSyncFile(() => _syncFile.Choose(selected, ValidateSyncFile));
+                    return LinkInfo();
+                }
+            case "unlinkSync":
+                await ChangeSyncFile(() => _syncFile.Choose(null, ValidateSyncFile));
+                return null;
+            case "export":
+                using (var picker = new SaveFileDialog
+                {
+                    Title = "Сохранить копию данных",
+                    Filter = "Копия данных (*.json)|*.json",
+                    DefaultExt = "json",
+                    FileName = Path.GetFileName(root.GetProperty("filename").GetString()) ?? "Kassa.json"
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return false;
+                    var bytes = ValidateText(root);
+                    var target = picker.FileName ?? throw new InvalidOperationException("Выбери имя файла копии.");
+                    await Task.Run(() => AtomicWrite(target, bytes));
+                    return true;
+                }
+            case "readSync":
+                var ifHash = root.TryGetProperty("ifHash", out var cached) && cached.ValueKind == JsonValueKind.String
+                    ? cached.GetString() : null;
+                return await WithSync(path => ReadSync(path, ifHash));
+            case "writeSync":
+                var hash = root.GetProperty("hash").GetString();
+                return await WithSync(path =>
+                {
+                    var prefix = FileIdentity(path) + ":";
+                    if (hash?.StartsWith(prefix, StringComparison.Ordinal) != true)
+                        throw new InvalidOperationException("Выбран другой общий файл. Повтори синхронизацию.");
+                    using (var old = OpenSyncFile(path))
+                        if (prefix + InspectFile(old, true) != hash) return new { changed = true };
+                    AtomicWrite(path, ValidateText(root));
+                    return new { changed = false };
+                });
+            default:
+                throw new InvalidOperationException("Неизвестное действие.");
+        }
+    }
+
+    private object? LinkInfo() => _syncFile.Current is string path ? new { label = Path.GetFileName(path) } : null;
+
+    private object UpdateInfo() => new { source = _updates.Source, installed = KassaUpdates.Installed };
+
+    private object PreferenceHistory() => new { sync = _syncFile.Status(), source = _sourceFolder.Status() };
+
+    private async Task ChangeSyncFile(Action change)
+    {
+        if (!_sync.Wait(0)) throw new InvalidOperationException("Дождись завершения синхронизации.");
+        try { await Task.Run(change); }
+        finally { _sync.Release(); }
+    }
+
+    private void ChangeUpdateFolder(Action change)
+    {
+        if (!_update.Wait(0)) throw new InvalidOperationException("Дождись завершения проверки обновлений.");
+        try { change(); }
+        finally { _update.Release(); }
+    }
+
+    private static void ValidateFolder(string path)
+    {
+        if (!Directory.Exists(path)) throw new InvalidOperationException("Папка обновлений сейчас недоступна.");
+    }
+
+    private static void ValidateSyncFile(string path)
+    {
+        using var stream = OpenSyncFile(path);
+        InspectFile(stream, false);
+    }
+
+    private async Task<object> WithSync(Func<string, object> callback)
+    {
+        await _sync.WaitAsync();
+        try
+        {
+            using var guard = _syncFile.Lock();
+            var path = _syncFile.Current ?? throw new InvalidOperationException("Выбери общий файл.");
+            return await Task.Run(() => callback(path));
+        }
+        finally { _sync.Release(); }
+    }
+
+    private static string Hash(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static string FileIdentity(string path) => Hash(Utf8.GetBytes(Path.GetFullPath(path)));
+
+    private static byte[] ValidateText(JsonElement root)
+    {
+        var text = root.GetProperty("text").GetString() ?? "";
+        if (text.Length > FileLimit || Utf8.GetByteCount(text) > FileLimit)
+            throw new InvalidOperationException("Копия превышает 16 МБ.");
+        return Utf8.GetBytes(text);
+    }
+
+    private static FileStream OpenSyncFile(string path) => new(path, FileMode.Open, FileAccess.Read,
+        FileShare.ReadWrite | FileShare.Delete, 4096, FileOptions.SequentialScan);
+
+    private static int CheckedLength(FileStream stream)
+    {
+        var length = stream.Length;
+        if (length > FileLimit) throw new InvalidOperationException("Копия превышает 16 МБ.");
+        return (int)length;
+    }
+
+    private static string? InspectFile(FileStream stream, bool computeHash)
+    {
+        int remaining = CheckedLength(stream);
+        using var digest = computeHash ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
+        {
+            while (remaining > 0)
+            {
+                var block = buffer.AsSpan(0, Math.Min(remaining, buffer.Length));
+                stream.ReadExactly(block);
+                digest?.AppendData(block);
+                remaining -= block.Length;
+            }
+            if (stream.ReadByte() != -1) throw new IOException("Файл изменился во время чтения.");
+            return digest == null ? null : Convert.ToHexStringLower(digest.GetHashAndReset());
+        }
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
+    }
+
+    private static object ReadSync(string path, string? ifHash)
+    {
+        using var stream = OpenSyncFile(path);
+        var prefix = FileIdentity(path) + ":";
+        if (ifHash?.StartsWith(prefix, StringComparison.Ordinal) == true)
+        {
+            if (prefix + InspectFile(stream, true) == ifHash) return new { unchanged = true, hash = ifHash };
+            stream.Position = 0;
+        }
+        var bytes = new byte[CheckedLength(stream)];
+        stream.ReadExactly(bytes);
+        if (stream.ReadByte() != -1) throw new IOException("Файл изменился во время чтения.");
+        return new { text = Utf8.GetString(bytes), hash = prefix + Hash(bytes) };
+    }
+
+    internal static void AtomicWrite(string path, byte[] bytes)
+    {
+        var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, ".kassa-" + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                stream.Write(bytes);
+                stream.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
+    }
+
+    private static string FriendlyError(Exception error) => error switch
+    {
+        UnauthorizedAccessException => "Нет доступа к файлу. Проверь разрешения облака.",
+        IOException => "Не удалось прочитать или записать файл. Проверь, что он скачан и доступен.",
+        _ => error.Message
+    };
+}

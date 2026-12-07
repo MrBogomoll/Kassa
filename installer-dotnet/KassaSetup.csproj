@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <OutputType>WinExe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <DebugType>none</DebugType>
+    <NuGetAudit>false</NuGetAudit>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>KassaSetup</AssemblyName>
+    <ApplicationIcon>../assets/fox.ico</ApplicationIcon>
+    <!-- Published updaters through b10 compare these two installer PE fields case-sensitively. -->
+    <AssemblyTitle>Установщик списка ниггадяев</AssemblyTitle>
+    <Product>Список ниггадяев</Product>
+    <Version>0.1.0</Version>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <FileVersion>0.1.0.0</FileVersion>
+    <InformationalVersion>0.1.0</InformationalVersion>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DefineConstants Condition="'$(QaInstaller)' == 'true'">$(DefineConstants);QA_INSTALLER</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <RequiredNotice Include="dotnet-runtime-LICENSE.txt;dotnet-runtime-THIRD-PARTY-NOTICES.txt;dotnet-windowsdesktop-LICENSE.txt;microsoft-dotnet-library-terms.txt;webview2-sdk-LICENSE.txt;webview2-sdk-NOTICE.txt;webview2-evergreen-terms.txt;README.txt" />
+    <EmbeddedResource Include="$(AppPayload)" LogicalName="Kassa.exe" />
+    <EmbeddedResource Include="$(WebViewBootstrapper)" LogicalName="WebView2.exe" Condition="'$(WebViewBootstrapper)' != ''" />
+    <EmbeddedResource Include="../LICENSE" LogicalName="Terms.LICENSE" />
+    <EmbeddedResource Include="../third-party-licenses/*.txt" LogicalName="Terms.%(Filename)%(Extension)" />
+  </ItemGroup>
+  <Target Name="CheckRedistributionNotices" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('../third-party-licenses/%(RequiredNotice.Identity)')" Text="Missing redistribution document: %(RequiredNotice.Identity)" />
+  </Target>
+</Project>

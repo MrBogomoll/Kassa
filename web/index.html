@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#101e25">
+  <meta http-equiv="Content-Security-Policy" content="__CSP__">
+  <link rel="icon" type="image/png" href="__APP_ICON__">
+  <title>Список Ниггадяев</title>
+  <style>__STYLE__</style>
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand"><img class="brand-mark" width="35" height="35" alt=""><span>Список Ниггадяев</span></div>
+      <nav class="navigation" aria-label="Разделы">
+        <button type="button" data-action="nav" data-key="month"><span aria-hidden="true">▦</span> Месяц</button>
+        <button type="button" data-action="nav" data-key="people"><span aria-hidden="true">♙</span> Состав</button>
+        <button type="button" data-action="nav" data-key="summary"><span aria-hidden="true">▥</span> Итоги</button>
+        <button type="button" data-action="nav" data-key="infographics"><span aria-hidden="true">◴</span> Графики</button>
+        <button type="button" data-action="nav" data-key="data"><span aria-hidden="true">⇄</span> Данные</button>
+        <button type="button" data-action="check-stable" aria-label="Проверить обновления" title="Проверить обновления"><span aria-hidden="true">↻</span><b class="update-desktop-label">Проверить обновления</b><b class="update-mobile-label">Обновить</b></button>
+      </nav>
+      <div class="ledger-history" role="group" aria-label="История изменений">
+        <button type="button" id="ledger-undo" data-action="undo" aria-keyshortcuts="Control+Z Meta+Z" disabled><span aria-hidden="true">↶</span> Отменить</button>
+        <button type="button" id="ledger-redo" data-action="redo" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled><span aria-hidden="true">↷</span> Вернуть</button>
+      </div>
+      <div class="version" id="version"></div>
+    </aside>
+    <main id="main" class="main" aria-busy="true"><div class="empty">Открываем кассу…</div></main>
+  </div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <dialog id="dialog" aria-labelledby="modal-title"><div id="dialog-content" class="dialog-content"></div></dialog>
+  <input id="import-xlsx" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+  <input id="import-json" type="file" accept=".json,application/json" hidden>
+  <script type="module">__SCRIPT__</script>
+</body>
+</html>
