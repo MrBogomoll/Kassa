@@ -1,4 +1,4 @@
-.info-metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.info-metrics { --metric-columns: 3; }
 .info-year select { min-width: 132px; }
 .info-charts {
   --info-receipts: #218c75;
@@ -116,10 +116,14 @@
 .info-category-amounts span { font-size: .83rem; color: var(--muted); font-variant-numeric: tabular-nums; }
 .info-category-progress { display: block; width: 100%; height: 6px; margin-top: 7px; border: 0; border-radius: 6px; overflow: hidden; accent-color: var(--info-receipts); }
 
-@media (max-width: 740px) {
-  .info-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .info-metrics .feature { grid-column: 1 / -1; }
+@container workspace (max-width: 740px) {
+  .info-metrics { --metric-columns: 2; }
+  .info-metrics .feature { flex-basis: 100%; }
   .info-charts { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .info-flow-plot { --info-height: 146px; }
   .info-legend { justify-content: start; }
+}
+@container workspace (max-width: 540px) {
+  .info-heading { display: grid; justify-content: start; }
+  .info-heading .heading-control { justify-content: start; }
 }

@@ -2,6 +2,10 @@
 
 Команды выполняются в PowerShell на Windows из корня репозитория. Обе платформы используют общий интерфейс из папки `web`. Для его сборки нужен Python 3.10 или новее с командой `python` в PATH.
 
+## Проверка размеров окна
+
+После сборки интерфейса командой `python tools/build_web.py generated/index.html` выполни `node tests/browser/resizing.mjs`. Для проверки нужен пакет Node.js `playwright-core` и установленный для него Chromium. Путь к другому исполняемому файлу Chromium можно задать переменной `KASSA_CHROMIUM`. Проверка открывает пять разделов с тестовыми данными, сужает и расширяет окно в режимах Windows и Android.
+
 ## Windows x64
 
 Установи .NET SDK версии, указанной в [global.json](global.json). Для сборки установщика скачай у Microsoft **WebView2 Evergreen Bootstrapper** и сохрани файл `MicrosoftEdgeWebview2Setup.exe`. Мастер установки использует его для установки WebView2 Runtime, если среды ещё нет на компьютере.

@@ -14,7 +14,7 @@ if repository and (not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,37}[a-zA-Z0-9
                    or repository.split("/")[1] in (".", "..")):
     raise ValueError("updates/repository.txt must be empty or contain a GitHub owner/repository identifier")
 
-for name in ("list-lifecycle.mjs", "model.mjs", "xlsx.mjs", "undo.mjs", "store.mjs", "membership.mjs", "large-lists.mjs", "infographics.mjs", "releases.mjs", "undo-ui.mjs", "list-picker.mjs", "cloud-files.mjs", "folder-sync.mjs", "cloud-transfer.mjs", "google-drive-sync.mjs", "yandex-disk-sync.mjs", "single-sync.mjs", "auto-cloud-sync.mjs", "refresh-controls.mjs", "app.mjs"):
+for name in ("list-lifecycle.mjs", "model.mjs", "xlsx.mjs", "undo.mjs", "store.mjs", "membership.mjs", "large-lists.mjs", "infographics.mjs", "releases.mjs", "undo-ui.mjs", "list-picker.mjs", "cloud-files.mjs", "folder-sync.mjs", "cloud-transfer.mjs", "google-drive-sync.mjs", "yandex-disk-sync.mjs", "single-sync.mjs", "auto-cloud-sync.mjs", "refresh-controls.mjs", "participant-sort.mjs", "app.mjs"):
     script = (web / name).read_text(encoding="utf-8")
     if name == "releases.mjs":
         script = script.replace('const releaseRepository = "";', f'const releaseRepository = {json.dumps(repository)};')

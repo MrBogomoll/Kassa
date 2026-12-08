@@ -1,4 +1,4 @@
-import { moveMonth, normalizeTerms, todayMonth, validMembershipDate } from "./model.mjs";
+import { change, ledger, moveMonth, normalizeTerms, todayMonth, totals, validMembershipDate } from "./model.mjs";
 
 export function localRosterDate(now = new Date()) {
   return todayMonth(now) + "-" + String(now.getDate()).padStart(2, "0");
@@ -34,6 +34,32 @@ export function leaveMembership(person, term, date, chargeExitMonth) {
   const to = chargeExitMonth && next?.from !== month ? moveMonth(month, 1) : month;
   const terms = person.terms.map(entry => entry === term ? { ...term, leftOn: date, to } : entry);
   return { ...person, terms: normalizeTerms(terms) };
+}
+
+export function planMembershipExit(state, records, id, term, date, chargeExitMonth, writeOff, now = new Date()) {
+  const person = state.items.person.get(id);
+  const value = leaveMembership(person, term, date, chargeExitMonth);
+  const additions = [change(state, "person", id, value)];
+  const previousKey = id + "@" + term.leftOn;
+  const previous = state.items.debtRelief.get(previousKey);
+  const key = id + "@" + date;
+  const removal = previous ? [change(state, "debtRelief", previousKey, null)] : [];
+  const exitMonth = date.slice(0, 7);
+  const next = person.terms[person.terms.indexOf(term) + 1];
+  const chargeMonth = chargeExitMonth && next?.from !== exitMonth;
+  const sameExit = previous && previousKey === key && term.to === (chargeMonth ? moveMonth(exitMonth, 1) : exitMonth);
+  let months;
+  if (writeOff && sameExit) months = previous.months;
+  else {
+    const through = chargeMonth ? exitMonth : moveMonth(exitMonth, -1);
+    const preview = ledger([...records, additions[0], ...removal]);
+    const history = totals(preview, undefined, now).byPerson.get(id)?.history || [];
+    months = history.filter(row => row.key <= through && row.remaining > 0)
+      .map(row => ({ month: row.key, amount: row.remaining }));
+  }
+  if (!writeOff || key !== previousKey || !months.length) additions.push(...removal);
+  if (writeOff && months.length) additions.push(change(state, "debtRelief", key, { person: id, date, months }));
+  return { additions, amount: months.reduce((sum, entry) => sum + entry.amount, 0) };
 }
 
 export function returnMembership(person, date, role) {

@@ -14,7 +14,8 @@ import { AUTO_SYNC_DELAY_MS, createAutoCloudSync } from "./auto-cloud-sync.mjs";
 import { setupRefreshControls } from "./refresh-controls.mjs";
 import { removedListState } from "./list-lifecycle.mjs";
 import { attachDraftHistory, enableUndoShortcuts, showLedgerHistory } from "./undo-ui.mjs";
-import { leaveMembership, localRosterDate, membershipAtDate, returnMembership, rosterDayInMonth } from "./membership.mjs";
+import { localRosterDate, membershipAtDate, planMembershipExit, returnMembership, rosterDayInMonth } from "./membership.mjs";
+import { contributionRank, defaultParticipantSort, participantSortFields, prioritizeParticipantSort, readParticipantSort, reversePrimaryParticipantSort, sortParticipants } from "./participant-sort.mjs";
 
 const main = document.querySelector("#main");
 const toast = document.querySelector("#toast");
@@ -34,6 +35,9 @@ let catalog, activeList, availableLists = [], openingList = false, savingForm = 
 let activeCollection = collectionPeriod(state), followCurrent = true, deferredRender = false;
 let displayedDay = new Date().toDateString();
 let page = "month", period = activeCollection, filter = "", searched = "", rosterFilter = "all";
+const participantSortKey = "kassa.participant-sort";
+let participantSort = defaultParticipantSort;
+try { participantSort = readParticipantSort(localStorage.getItem(participantSortKey)); } catch { /* UI preference is optional. */ }
 let allMonths = false;
 let rosterDate = "";
 let infographicYear = "";
@@ -67,12 +71,65 @@ const autoCloud = createAutoCloudSync({
 });
 
 document.querySelector("#version").textContent = VERSION;
+document.documentElement.classList.toggle("windows-layout", hasWindowsHost);
+if (hasWindowsHost) setupWindowsSidebar();
 document.querySelector(".brand-mark").src = document.querySelector('link[rel="icon"]').href;
 const listPicker = setupListPicker({
   onSelect: id => openList(() => availableLists.find(list => list.id === id)).catch(showError),
   onCreate: createListDialog
 });
 listPicker.setBusy(true);
+
+function setupWindowsSidebar() {
+  const sidebar = document.querySelector("#sidebar");
+  const show = document.querySelector("#show-sidebar");
+  const hide = document.querySelector("#hide-sidebar");
+  const compact = matchMedia("(max-width: 900px)");
+  const key = "kassa.sidebar-collapsed";
+  let collapsed = false;
+  try { collapsed = localStorage.getItem(key) === "true"; } catch { /* Optional UI preference. */ }
+
+  function updateButtons(open) {
+    show.hidden = open && !compact.matches;
+    show.setAttribute("aria-expanded", String(open));
+    hide.setAttribute("aria-expanded", String(open));
+  }
+  function updateLayout() {
+    const hadFocus = sidebar.contains(document.activeElement);
+    if (sidebar.matches(":popover-open")) sidebar.hidePopover();
+    if (compact.matches) sidebar.setAttribute("popover", "auto");
+    else sidebar.removeAttribute("popover");
+    sidebar.hidden = !compact.matches && collapsed;
+    updateButtons(!compact.matches && !collapsed);
+    if (hadFocus && !show.hidden) show.focus({ preventScroll: true });
+  }
+  function setPinned(open) {
+    collapsed = !open;
+    try { localStorage.setItem(key, String(collapsed)); } catch { /* Optional UI preference. */ }
+    updateLayout();
+  }
+  show.addEventListener("click", () => {
+    if (compact.matches) sidebar.showPopover({ source: show });
+    else setPinned(true);
+    hide.focus({ preventScroll: true });
+  });
+  hide.addEventListener("click", () => {
+    if (compact.matches) sidebar.hidePopover();
+    else setPinned(false);
+    show.focus({ preventScroll: true });
+  });
+  sidebar.addEventListener("toggle", () => {
+    if (compact.matches) updateButtons(sidebar.matches(":popover-open"));
+  });
+  sidebar.addEventListener("click", event => {
+    if (sidebar.matches(":popover-open") && event.target.closest("button[data-action]:enabled")) {
+      sidebar.hidePopover();
+      show.focus({ preventScroll: true });
+    }
+  });
+  compact.addEventListener("change", updateLayout);
+  updateLayout();
+}
 
 function message(text, isError = false) {
   toast.textContent = text;
@@ -125,24 +182,76 @@ function monthPicker(selected = period) {
     <button type="button" class="button icon" aria-label="Следующий месяц" data-action="next-month"${next}>›</button></div>`;
 }
 
+function sortDirectionLabel({ field, reverse }) {
+  const { label, directions } = participantSortFields[field];
+  return "Изменить направление сортировки «" + label + "». Сейчас " + directions[Number(reverse)].toLowerCase() + ".";
+}
+
+function participantSortControls() {
+  const primary = participantSort[0];
+  const options = Object.entries(participantSortFields).map(([field, { label }]) =>
+    `<option value="${field}"${field === primary.field ? " selected" : ""}>${label}</option>`).join("");
+  return `<div class="participant-sort">
+    <select id="participant-sort-field" aria-label="Сортировка"><button type="button"><selectedcontent></selectedcontent></button>${options}</select>
+    <button type="button" class="button icon" data-action="reverse-participant-sort" aria-label="${safe(sortDirectionLabel(primary))}"
+      title="${safe(sortDirectionLabel(primary))}">${primary.reverse ? "↓" : "↑"}</button>
+    <button type="button" class="button compact" data-action="reset-participant-sort" aria-label="Сбросить сортировку" title="Сбросить сортировку"${participantSort === defaultParticipantSort ? " hidden" : ""}><span class="sort-reset-label">Сбросить</span><span class="sort-reset-icon" aria-hidden="true">↺</span></button>
+  </div>`;
+}
+
+function setParticipantSort(rules) {
+  participantSort = rules;
+  try {
+    if (rules === defaultParticipantSort) localStorage.removeItem(participantSortKey);
+    else localStorage.setItem(participantSortKey, JSON.stringify(rules));
+  } catch { /* UI preference is optional. */ }
+  const primary = rules[0];
+  const select = main.querySelector("#participant-sort-field");
+  select.value = primary.field;
+  const direction = main.querySelector('[data-action="reverse-participant-sort"]');
+  direction.textContent = primary.reverse ? "↓" : "↑";
+  direction.title = sortDirectionLabel(primary);
+  direction.setAttribute("aria-label", direction.title);
+  main.querySelector('[data-action="reset-participant-sort"]').hidden = rules === defaultParticipantSort;
+  const monthRecords = main.querySelector("#month-records");
+  const peopleRecords = main.querySelector("#people-records");
+  const summaryRecords = main.querySelector("#summary-records");
+  if (monthRecords) monthRecords.innerHTML = monthlyRecords(monthDetails(state, period));
+  if (peopleRecords) peopleRecords.innerHTML = personRows();
+  if (summaryRecords) summaryRecords.innerHTML = summaryPersonRows(totals(state));
+}
+
+function monthlyPaymentRank(row) {
+  if (!row) return null;
+  return row.pendingStart ? contributionRank(row.plannedDue, row.paid) : contributionRank(row.due, row.covered);
+}
+
 function monthlyRecords(detail) {
   const query = filter.toLocaleLowerCase("ru").trim();
-  const shown = detail.people.filter(entry => entry.name.toLocaleLowerCase("ru").includes(query));
+  const matches = detail.people.filter(entry => entry.name.toLocaleLowerCase("ru").includes(query));
+  const shown = sortParticipants(matches, participantSort, entry => ({
+    name: entry.name, payment: monthlyPaymentRank(entry),
+    rate: detail.rate[entry.role] ?? 0, membership: entry.role ? 0 : 1
+  }));
+  const byRate = participantSort.some(rule => rule.field === "rate");
   if (!shown.length) return empty(query ? "Совпадений нет." : "В этом месяце в составе пока никого нет.");
   return `<div class="records"><div class="record record-header"><div>Участник</div><div>Внесено за месяц</div><div>Статус</div><div></div></div>
     ${windowedList(shown, entry => {
       const [text, tone] = status(entry);
-      return `<div class="record"><div><strong>${safe(entry.name)}</strong><small>${safe(categoryName(state, entry.role))}</small></div>
+      const rateText = byRate && entry.role ? " · " + money(detail.rate[entry.role] ?? 0) : "";
+      return `<div class="record"><div><strong>${safe(entry.name)}</strong><small>${safe(categoryName(state, entry.role) + rateText)}</small></div>
       <div><b>${money(entry.paid)}</b>${detail.pendingStart ? "" : `<small>Взнос ${money(entry.due)}</small>`}
-        ${entry.fromCredit ? `<small>Из переплаты ${money(entry.fromCredit)}</small>` : ""}</div><div><span class="chip ${tone}">${text}</span></div>
+        ${entry.fromCredit ? `<small>Из переплаты ${money(entry.fromCredit)}</small>` : ""}
+        ${entry.writtenOff ? `<small>Списано ${money(entry.writtenOff)}</small>` : ""}</div><div><span class="chip ${tone}">${text}</span></div>
       ${action("Править", "payment", entry.id, "compact")}</div>`;
     }, { label: "Взносы участников" })}</div>`;
 }
 
 function renderMonth() {
-  const controls = monthPicker(allMonths ? "" : period) + action("Текущий", "today", "", "secondary") +
-    `<button type="button" class="button${allMonths ? " primary" : ""}" data-action="all-months" aria-pressed="${allMonths}">За всё время</button>`;
-  const prefix = heading(allMonths ? "За всё время" : labelMonth(period), "", controls, "Месяц", "period-heading");
+  const controls = `<div class="month-controls">${monthPicker(allMonths ? "" : period)}
+    <div class="period-actions">${action("Текущий", "today", "", "secondary")}
+    <button type="button" class="button${allMonths ? " primary" : ""}" data-action="all-months" aria-pressed="${allMonths}">За всё время</button></div></div>`;
+  const prefix = heading(allMonths ? "За всё время" : labelMonth(period), "", controls, "Месяц", "period-heading month-heading");
   if (allMonths) return renderSummary(prefix);
   const detail = monthDetails(state, period);
   const startHint = detail.pendingStart ? "Сбор начнётся " + collectionDateFormat.format(collectionStartDate(state, period)) : "";
@@ -159,8 +268,10 @@ function renderMonth() {
   const progressText = startHint || (duePeople ? "Закрыто взносов " + done + " из " + duePeople : "За этот месяц взносы не начислены.");
   return prefix + monthMetrics(detail, overall.balance, "За месяц", receivedHint) + `
     <div class="columns">
-      <section class="panel"><div class="panel-head"><div><h2>Взносы</h2><p>${progressText}</p></div>
-      <div class="filter"><input id="filter" type="search" aria-label="Поиск участника" placeholder="Поиск" value="${safe(filter)}"></div></div>
+      <section class="panel participant-panel"><div class="panel-head participant-toolbar month-participant-toolbar">
+      <div class="contributions-heading"><h2>Взносы</h2><p>${progressText}</p></div>
+      <div class="participant-tools"><div class="filter"><input id="filter" type="search" aria-label="Поиск участника" placeholder="Поиск" value="${safe(filter)}"></div>
+      ${participantSortControls()}</div></div>
       ${duePeople ? `<progress class="progress" max="${duePeople}" value="${done}" aria-label="Полностью покрытые взносы"></progress>` : ""}
       <div id="month-records">${monthlyRecords(detail)}</div></section>
       <section class="panel"><div class="panel-head"><h2>Расходы</h2>${action("+ Расход", "expense", "", "primary compact")}</div>
@@ -194,20 +305,31 @@ function rosterDateText(date) {
 function personRows() {
   const date = rosterAsOf();
   const query = searched.trim().toLocaleLowerCase("ru");
-  const shown = state.people.filter(([, person]) => {
-    const active = Boolean(membershipAtDate(person, date).active);
-    return (rosterFilter === "all" || active === (rosterFilter === "active")) && person.name.toLocaleLowerCase("ru").includes(query);
-  });
-  return shown.length ? windowedList(shown, ([id, person]) => {
-    const { active, previous, next } = membershipAtDate(person, date);
+  const periodAtDate = date.slice(0, 7);
+  const byPayment = participantSort.some(rule => rule.field === "payment");
+  const byRate = participantSort.some(rule => rule.field === "rate");
+  const payments = byPayment ? new Map(monthDetails(state, periodAtDate).people.map(row => [row.id, row])) : null;
+  const rates = byRate ? rateFor(state, periodAtDate) : null;
+  const paymentMonth = byPayment ? safe(labelMonth(periodAtDate)) : "";
+  const matches = state.people.filter(([, person]) => person.name.toLocaleLowerCase("ru").includes(query))
+    .map(([id, person]) => ({ id, person, ...membershipAtDate(person, date) }))
+    .filter(({ active }) => rosterFilter === "all" || Boolean(active) === (rosterFilter === "active"));
+  const shown = sortParticipants(matches, participantSort, ({ id, person, active }) => ({
+    name: person.name, payment: monthlyPaymentRank(payments?.get(id)),
+    rate: rates?.[active?.role] ?? 0, membership: active ? 0 : 1
+  }));
+  return shown.length ? windowedList(shown, ({ id, person, active, previous, next }) => {
     const parts = active ? ["В составе", categoryName(state, active.role)] : ["Вне состава"];
+    if (active && rates) parts.push(money(rates[active.role] ?? 0));
     if (active?.joinedOn) parts.push("вступление " + rosterDateText(active.joinedOn));
     if (active?.leftOn) parts.push("выход " + rosterDateText(active.leftOn));
     if (!active && previous) parts.push(previous.leftOn ? "выход " + rosterDateText(previous.leftOn) :
       "последний месяц участия — " + labelMonth(moveMonth(previous.to, -1)));
     if (!active && next) parts.push("вступление — " + (next.joinedOn ? rosterDateText(next.joinedOn) : labelMonth(next.from)));
     const exit = active || previous;
-    return `<div class="person"><div><strong>${safe(person.name)}</strong><small class="roster-status">${safe(parts.join(" · "))}</small></div>
+    const payment = payments?.get(id);
+    const paymentText = byPayment ? `<small>${paymentMonth} · ${payment ? status(payment)[0] : "Без начисления"}</small>` : "";
+    return `<div class="person"><div><strong>${safe(person.name)}</strong><small class="roster-status">${safe(parts.join(" · "))}</small>${paymentText}</div>
       <div class="panel-actions">${action("История", "history", id, "compact")}${action("Править", "person", id, "compact")}
       ${exit ? action(exit.to ? "Изменить дату выхода" : "Вывести из состава", "leave-person", id, "compact") : ""}
       ${active ? "" : action("Вернуть в состав", "return-person", id, "compact secondary")}</div></div>`;
@@ -222,34 +344,56 @@ function renderPeople() {
     <input id="roster-date" aria-label="Состав на дату" title="Колёсико мыши переключает месяц" type="date" min="1900-01-01" max="2199-12-31" value="${date}">
     <button type="button" class="button icon" aria-label="Следующий месяц" data-action="next-roster"${validMonth(moveMonth(month, 1)) ? "" : " disabled"}>›</button></div>`;
   return heading("Состав", "На " + rosterDateText(date) + " · в составе " + active + " · всего в истории " + everyone,
-    picker + action("Сегодня", "today-roster", "", "secondary") + action("Категории", "show-categories") + action("+ Участник", "person", "", "primary"), "Касса", "period-heading") +
-    `<section class="panel"><div class="panel-head"><div class="filter"><input id="person-filter" type="search" aria-label="Поиск в составе" placeholder="Найти участника" value="${safe(searched)}"></div>
-      <select id="roster-filter" aria-label="Показать участников"><option value="all"${rosterFilter === "all" ? " selected" : ""}>Все</option><option value="active"${rosterFilter === "active" ? " selected" : ""}>В составе</option><option value="archived"${rosterFilter === "archived" ? " selected" : ""}>Вне состава</option></select></div>
-      <div id="people-records">${personRows()}</div></section>`;
+    `<div class="roster-calendar">${picker}${action("Сегодня", "today-roster", "", "secondary")}</div>
+     <div class="period-actions">${action("Категории", "show-categories")}${action("+ Участник", "person", "", "primary")}</div>`, "Касса", "period-heading roster-heading") +
+    `<section class="panel participant-panel"><div class="panel-head participant-toolbar participant-tools roster-participant-toolbar"><div class="filter"><input id="person-filter" type="search" aria-label="Поиск в составе" placeholder="Найти участника" value="${safe(searched)}"></div>
+      <select id="roster-filter" aria-label="Показать участников"><button type="button"><selectedcontent></selectedcontent></button><option value="all"${rosterFilter === "all" ? " selected" : ""}>Все</option><option value="active"${rosterFilter === "active" ? " selected" : ""}>В составе</option><option value="archived"${rosterFilter === "archived" ? " selected" : ""}>Вне состава</option></select>
+      ${participantSortControls()}</div><div id="people-records">${personRows()}</div></section>`;
 }
 
-function moneyRow(label, expected, received, remaining, key, fromCredit = 0) {
+function moneyRow(label, expected, received, remaining, key, fromCredit = 0, writtenOff = 0) {
   const left = key ? action(label, "jump", key, "compact") : safe(label);
   const creditUsed = fromCredit ? `<small class="credit-applied">Из переплаты <span>${money(fromCredit)}</span></small>` : "";
-  return `<tr><td>${left}</td><td class="numeric">${money(expected)}${creditUsed}</td><td class="numeric">${money(received)}</td><td class="numeric">${money(remaining)}</td></tr>`;
+  const relief = writtenOff ? `<small class="credit-applied">Списано <span>${money(writtenOff)}</span></small>` : "";
+  return `<tr><td>${left}</td><td class="numeric">${money(expected)}${creditUsed}${relief}</td><td class="numeric">${money(received)}</td><td class="numeric">${money(remaining)}</td></tr>`;
+}
+
+function summaryHeaders(name, balanceLabel) {
+  return `<thead><tr><th scope="col">${name}</th><th scope="col" class="numeric">Начислено</th><th scope="col" class="numeric">Собрано</th><th scope="col" class="numeric">${balanceLabel}</th></tr></thead>`;
+}
+
+function summaryPersonRows(total) {
+  const date = localRosterDate(), rates = rateFor(state, date.slice(0, 7));
+  const byMembership = participantSort.some(rule => rule.field === "membership");
+  const byRate = participantSort.some(rule => rule.field === "rate");
+  const rows = state.people.map(([id, person]) => ({
+    id, person, active: membershipAtDate(person, date).active,
+    item: total.byPerson.get(id) || { expected: 0, received: 0, remaining: 0, credit: 0 }
+  }));
+  const sorted = sortParticipants(rows, participantSort, ({ person, active, item }) => ({
+    name: person.name, payment: contributionRank(item.expected, item.expected - item.remaining),
+    rate: rates[active?.role] ?? 0, membership: active ? 0 : 1
+  }));
+  return windowedList(sorted, ({ id, person, active, item }) => {
+    const balance = item.credit > 0 ? "+" + money(item.credit) : (item.remaining ? "−" : "") + money(item.remaining);
+    const details = [byMembership ? (active ? "В составе сейчас" : "Вне состава сейчас") : "",
+      byRate && active ? categoryName(state, active.role) + " · " + money(rates[active.role] ?? 0) : ""].filter(Boolean).join(" · ");
+    const hint = details ? `<small class="participant-summary-detail">${safe(details)}</small>` : "";
+    return `<tr><td>${action(person.name, "history", id, "compact")}${hint}</td><td class="numeric">${money(item.expected)}</td><td class="numeric">${money(item.received)}</td><td class="numeric">${balance}</td></tr>`;
+  }, { label: "Итоги по участникам", head: summaryHeaders("Участник", "Баланс"), columns: 4 });
 }
 
 function renderSummary(monthHeader) {
   const total = totals(state);
-  const headers = (name, balanceLabel) => `<thead><tr><th scope="col">${name}</th><th scope="col" class="numeric">Начислено</th><th scope="col" class="numeric">Собрано</th><th scope="col" class="numeric">${balanceLabel}</th></tr></thead>`;
   const byMonth = windowedList([...total.periods].reverse(), item => moneyRow(labelMonth(item.key), item.expected, item.received, item.remaining, item.key),
-    { label: "Итоги по месяцам", head: headers("Период", "Недостача"), columns: 4 });
-  const byPerson = windowedList(state.people, ([id, person]) => {
-    const item = total.byPerson.get(id) || { expected: 0, received: 0, remaining: 0, credit: 0 };
-    const balance = item.credit > 0 ? "+" + money(item.credit) : (item.remaining ? "−" : "") + money(item.remaining);
-    return `<tr><td>${action(person.name, "history", id, "compact")}</td><td class="numeric">${money(item.expected)}</td><td class="numeric">${money(item.received)}</td><td class="numeric">${balance}</td></tr>`;
-  }, { label: "Итоги по участникам", head: headers("Участник", "Баланс"), columns: 4 });
+    { label: "Итоги по месяцам", head: summaryHeaders("Период", "Недостача"), columns: 4 });
   const metrics = monthHeader ? monthMetrics(total, total.balance, "За всё время", coveredHint(total)) :
-    `<div class="metrics">${metric("Остаток кассы", total.balance, "", true)}${metric("Собрано", total.received, "Взносов")}
+    `<div class="metrics summary-metrics">${metric("Остаток кассы", total.balance, "", true)}${metric("Собрано", total.received, "Взносов")}
     ${metric("Потрачено", total.spent)}${metric("Недостача", total.remaining, "После зачёта личных переплат")}</div>`;
   return (monthHeader || heading("Итоги кассы", "Все открытые месяцы")) + metrics +
-    `<div class="stack"><section class="panel"><div class="panel-head"><h2>По месяцам</h2></div>${total.periods.length ? `<div class="table-scroll">${byMonth}</div>` : empty("Открой месяц или импортируй книгу.")}</section>
-    <section class="panel"><div class="panel-head"><h2>По участникам</h2></div>${state.people.length ? `<div class="table-scroll">${byPerson}</div>` : empty("Участников пока нет.")}</section></div>`;
+    `<div class="stack"><section class="panel"><div class="panel-head"><h2>По месяцам</h2></div>${total.periods.length ? `<div class="table-scroll month-summary">${byMonth}</div>` : empty("Открой месяц или импортируй книгу.")}</section>
+    <section class="panel participant-panel"><div class="panel-head participant-toolbar summary-participant-toolbar"><h2>По участникам</h2>${state.people.length ? participantSortControls() : ""}</div>
+      ${state.people.length ? `<div class="table-scroll" id="summary-records">${summaryPersonRows(total)}</div>` : empty("Участников пока нет.")}</section></div>`;
 }
 
 function conflictLabel(conflict) {
@@ -266,6 +410,10 @@ function conflictLabel(conflict) {
   if (type === "payment") {
     const value = versions.find(version => version.value).value;
     return (state.items.person.get(value.person)?.name || "Взнос") + " · " + labelMonth(value.month);
+  }
+  if (type === "debtRelief") {
+    const value = versions.find(version => version.value).value;
+    return "Списание долга · " + (state.items.person.get(value.person)?.name || "Участник") + " · " + rosterDateText(value.date);
   }
   return (type === "rate" ? "Ставка · " : "Месяц · ") + labelMonth(key);
 }
@@ -658,9 +806,12 @@ function updateCollectionPeriod() {
 function refreshVisiblePeriod() {
   if (!database || document.hidden) return;
   const day = new Date().toDateString();
-  const refreshRoster = page === "people" && !rosterDate && followCurrent && displayedDay !== day;
+  const liveRoster = page === "people" && !rosterDate && followCurrent;
+  const summaryPage = page === "summary" || (page === "month" && allMonths);
+  const liveSummary = summaryPage && participantSort.some(rule => rule.field === "membership" || rule.field === "rate");
+  const refreshMembership = (liveRoster || liveSummary) && displayedDay !== day;
   displayedDay = day;
-  if (!updateCollectionPeriod() && !refreshRoster) return;
+  if (!updateCollectionPeriod() && !refreshMembership) return;
   if (dialog.open) deferredRender = true;
   else render();
 }
@@ -800,12 +951,12 @@ function periodFields(term = { from: "", to: null, role: "junior" }) {
     <label><span>Дата выхода</span>${membershipDateInput("leftOn", term.leftOn)}</label></div></details></div>`;
 }
 
-function currentPersonVersion(id) {
-  return (state.groups.get("person/" + id) || []).map(event => event.id).join(",");
+function currentPersonVersion(id, book = state) {
+  return (book.groups.get("person/" + id) || []).map(event => event.id).join(",");
 }
 
-function checkPersonVersion(id, originalVersion) {
-  if (currentPersonVersion(id) !== originalVersion) throw new Error("Запись участника изменилась. Открой её ещё раз.");
+function checkPersonVersion(id, originalVersion, book = state) {
+  if (currentPersonVersion(id, book) !== originalVersion) throw new Error("Запись участника изменилась. Открой её ещё раз.");
 }
 
 function editPerson(id) {
@@ -842,27 +993,49 @@ function leavePerson(id) {
   const originalVersion = currentPersonVersion(id);
   const existingDate = term.leftOn || (active ? date : "");
   const charged = !term.leftOn || term.to !== term.leftOn.slice(0, 7);
+  const writeOff = state.items.debtRelief.has(id + "@" + term.leftOn);
   const next = person.terms[person.terms.indexOf(term) + 1];
   openModal((term.to ? "Изменить дату выхода · " : "Вывести из состава · ") + person.name,
     `<label><span>Дата выхода</span>${membershipDateInput("leftOn", existingDate, true)}</label>
     <p class="hint">С этой даты участник будет вне состава.</p>
     <label class="checkbox"><input type="checkbox" name="chargeExitMonth"${charged ? " checked" : ""}>Начислить взнос за месяц выхода</label>
-    <p id="exit-charge-hint" class="note" aria-live="polite"></p>`,
+    <p id="exit-charge-hint" class="note" aria-live="polite"></p>
+    <label class="checkbox"><input type="checkbox" name="writeOffDebt"${writeOff ? " checked" : ""} aria-describedby="exit-debt-hint">Списать долг</label>
+    <p id="exit-debt-hint" class="note" aria-live="polite"></p>`,
     "Сохранить", async data => {
-      checkPersonVersion(id, originalVersion);
       const left = data.get("leftOn");
-      const value = leaveMembership(person, term, left, data.has("chargeExitMonth"));
-      await commit([change(state, "person", id, value)], "дата выхода · " + person.name);
+      await writeLocal(async () => {
+        const latest = await database.read();
+        const book = ledger(latest);
+        checkPersonVersion(id, originalVersion, book);
+        const currentTerm = book.items.person.get(id).terms[person.terms.indexOf(term)];
+        const { additions } = planMembershipExit(book, latest, id, currentTerm, left,
+          data.has("chargeExitMonth"), data.has("writeOffDebt"));
+        return database.append(additions, "дата выхода · " + person.name, "edit");
+      });
       chooseRosterDate(left);
       message("Выход сохранён · " + rosterDateText(left));
     });
   const form = modal.querySelector("form");
   function previewCharge() {
-    const month = form.elements.leftOn.value.slice(0, 7);
+    const left = form.elements.leftOn.value;
+    const month = left.slice(0, 7);
+    const charge = form.elements.chargeExitMonth.checked;
+    const forgive = form.elements.writeOffDebt.checked;
     const label = validMonth(month) ? labelMonth(month) : "Месяц выхода";
     form.querySelector("#exit-charge-hint").textContent = validMonth(month) && next?.from === month ?
       label + " — один взнос по категории следующего периода." :
-      label + (form.elements.chargeExitMonth.checked ? " — взнос начисляется полностью." : " — взнос не начисляется.");
+      label + (charge ? " — взнос начисляется полностью." : " — взнос не начисляется.");
+    const debtHint = form.querySelector("#exit-debt-hint");
+    debtHint.textContent = "Укажи дату выхода, чтобы увидеть сумму долга.";
+    if (!validMembershipDate(left)) return;
+    try {
+      checkPersonVersion(id, originalVersion);
+      const currentPerson = state.items.person.get(id);
+      const currentTerm = currentPerson.terms[person.terms.indexOf(term)];
+      const { amount } = planMembershipExit(state, events, id, currentTerm, left, charge, forgive);
+      debtHint.textContent = (forgive ? "Будет списано " : "Останется к оплате ") + money(amount) + ".";
+    } catch (error) { debtHint.textContent = error.message; }
   }
   form.addEventListener("input", previewCharge);
   form.addEventListener("draftrestore", previewCharge);
@@ -895,7 +1068,7 @@ function history(id) {
   const rows = [...(item?.history || [])].reverse();
   const head = '<thead><tr><th>Месяц</th><th class="numeric">Взнос</th><th class="numeric">Внесено</th><th class="numeric">Долг</th></tr></thead>';
   const table = rows.length ? windowedList(rows, entry =>
-    moneyRow(labelMonth(entry.key), entry.due, entry.paid, entry.remaining, entry.key, entry.fromCredit),
+    moneyRow(labelMonth(entry.key), entry.due, entry.paid, entry.remaining, entry.key, entry.fromCredit, entry.writtenOff),
   { head, columns: 4, label: "История по месяцам" }) : empty("Истории взносов пока нет.");
   openModal(person.name, `<div class="contribution-history"><div class="contribution-totals">${contributionTotals(item?.remaining ?? 0, item?.received ?? 0, "", item?.credit ?? 0)}</div>
     <div class="history-scroll" role="region" aria-label="История взносов по месяцам"${rows.length ? ' tabindex="0"' : ""}>
@@ -955,6 +1128,7 @@ function versionDescription(type, value) {
   if (type === "setting") return "Сбор с " + value.day + "-го числа";
   if (type === "expense") return money(value.amount) + " · " + (value.note || "Расход");
   if (type === "payment") return money(value.paid) + (value.waived ? " · освобождён" : "") + (value.note ? " · " + value.note : "");
+  if (type === "debtRelief") return "Списано " + money(value.months.reduce((sum, entry) => sum + entry.amount, 0));
   if (type === "category") return value.name;
   if (type === "categoryRate") return money(value.amount) + " · с месяца «" + labelMonth(value.month) + "»";
   if (type === "rate") return categoryName(state, "senior") + " " + money(value.senior) + " · " + categoryName(state, "junior") + " " + money(value.junior);
@@ -1223,6 +1397,11 @@ const actions = {
   "back-roster": () => shiftRosterDate(-1),
   "next-roster": () => shiftRosterDate(1),
   "today-roster": () => chooseRosterDate(localRosterDate()),
+  "reverse-participant-sort": () => setParticipantSort(reversePrimaryParticipantSort(participantSort)),
+  "reset-participant-sort": () => {
+    setParticipantSort(defaultParticipantSort);
+    main.querySelector("#participant-sort-field")?.focus({ preventScroll: true });
+  },
   history,
   category: editCategory,
   "category-rate": editCategoryRate,
@@ -1313,6 +1492,11 @@ main.addEventListener("toggle", event => {
 }, true);
 
 main.addEventListener("change", async event => {
+  if (event.target.id === "participant-sort-field") {
+    const field = event.target.value;
+    if (Object.hasOwn(participantSortFields, field)) setParticipantSort(prioritizeParticipantSort(participantSort, field));
+    return;
+  }
   if (event.target.id === "drive-provider" && Object.hasOwn(driveAccounts, event.target.value)) {
     driveNameView = null;
     driveProvider = event.target.value;

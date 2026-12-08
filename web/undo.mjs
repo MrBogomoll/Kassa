@@ -30,6 +30,7 @@ function sameHeadSet(left, right) {
 function dependencies(type, value) {
   if (!value) return [];
   if (type === "payment") return ["person/" + value.person, "month/" + value.month];
+  if (type === "debtRelief") return ["person/" + value.person, ...value.months.map(entry => "month/" + entry.month)];
   if (type === "expense") return ["month/" + value.month];
   if (type === "categoryRate") return value.category.startsWith("cat-") ? ["category/" + value.category] : [];
   if (type === "person") return value.terms.filter(term => term.role.startsWith("cat-")).map(term => "category/" + term.role);

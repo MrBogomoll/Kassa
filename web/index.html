@@ -11,25 +11,32 @@
 </head>
 <body>
   <div class="shell">
-    <aside class="sidebar">
-      <div class="brand"><img class="brand-mark" width="35" height="35" alt=""><span>Касса</span></div>
+    <aside id="sidebar" class="sidebar" aria-label="Боковая панель">
+      <div class="brand"><img class="brand-mark" width="35" height="35" alt=""><span>Касса</span>
+        <button type="button" class="sidebar-switch" id="hide-sidebar" aria-controls="sidebar" aria-expanded="true" title="Скрыть боковую панель" aria-label="Скрыть боковую панель">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+        </button>
+      </div>
       <nav class="navigation" aria-label="Разделы">
-        <button type="button" data-action="nav" data-key="month"><span aria-hidden="true">▦</span> Месяц</button>
-        <button type="button" data-action="nav" data-key="people"><span aria-hidden="true">♙</span> Состав</button>
-        <button type="button" data-action="nav" data-key="summary"><span aria-hidden="true">▥</span> Итоги</button>
-        <button type="button" data-action="nav" data-key="infographics"><span aria-hidden="true">◴</span> Графики</button>
-        <button type="button" data-action="nav" data-key="data"><span aria-hidden="true">⇄</span> Данные</button>
-        <button type="button" data-action="check-stable" aria-label="Проверить обновления" title="Проверить обновления"><span aria-hidden="true">↻</span><b class="update-desktop-label">Проверить обновления</b><b class="update-mobile-label">Обновить</b></button>
+        <button type="button" data-action="nav" data-key="month" aria-label="Месяц" title="Месяц"><span aria-hidden="true">▦</span><b class="nav-label">Месяц</b></button>
+        <button type="button" data-action="nav" data-key="people" aria-label="Состав" title="Состав"><span aria-hidden="true">♙</span><b class="nav-label">Состав</b></button>
+        <button type="button" data-action="nav" data-key="summary" aria-label="Итоги" title="Итоги"><span aria-hidden="true">▥</span><b class="nav-label">Итоги</b></button>
+        <button type="button" data-action="nav" data-key="infographics" aria-label="Графики" title="Графики"><span aria-hidden="true">◴</span><b class="nav-label">Графики</b></button>
+        <button type="button" data-action="nav" data-key="data" aria-label="Данные" title="Данные"><span aria-hidden="true">⇄</span><b class="nav-label">Данные</b></button>
+        <button type="button" data-action="check-stable" aria-label="Проверить обновления" title="Проверить обновления"><span aria-hidden="true">↻</span><b class="nav-label update-desktop-label">Проверить обновления</b><b class="nav-label update-mobile-label">Обновить</b></button>
       </nav>
       <div class="ledger-history" role="group" aria-label="История изменений">
-        <button type="button" id="ledger-undo" data-action="undo" aria-keyshortcuts="Control+Z Meta+Z" disabled><span aria-hidden="true">↶</span> Отменить</button>
-        <button type="button" id="ledger-redo" data-action="redo" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled><span aria-hidden="true">↷</span> Вернуть</button>
+        <button type="button" id="ledger-undo" data-action="undo" aria-label="Отменить" aria-keyshortcuts="Control+Z Meta+Z" disabled><span aria-hidden="true">↶</span><b class="nav-label">Отменить</b></button>
+        <button type="button" id="ledger-redo" data-action="redo" aria-label="Вернуть" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled><span aria-hidden="true">↷</span><b class="nav-label">Вернуть</b></button>
       </div>
       <div class="version" id="version"></div>
     </aside>
     <div class="workspace">
       <div class="list-bar">
         <div class="list-bar-controls">
+          <button type="button" class="sidebar-switch" id="show-sidebar" aria-controls="sidebar" aria-expanded="false" title="Открыть боковую панель" aria-label="Открыть боковую панель">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg>
+          </button>
           <label for="list-picker">Список</label>
           <select id="list-picker" disabled></select>
           <button type="button" class="button secondary" id="create-list" title="Создать список" aria-label="Создать список" aria-haspopup="dialog" disabled><span aria-hidden="true">+</span><span class="create-list-text">Создать список</span></button>

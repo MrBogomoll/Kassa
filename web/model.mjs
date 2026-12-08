@@ -1,4 +1,4 @@
-export const VERSION = "0.2.0";
+export const VERSION = "0.3.0";
 import { listRevision } from "./list-lifecycle.mjs";
 export const FORMAT = "kassa-ledger";
 export const DEFAULT_LIST = Object.freeze({ id: "default", name: "Список Ниггадяев" });
@@ -6,7 +6,7 @@ export const MAX_LIST_NAME = 80;
 export const MAX_BACKUP_BYTES = 16 * 1024 * 1024;
 export const ROLES = { senior: "Старший", junior: "Младший", unset: "Без ранга" };
 const DEFAULT_RATES = { senior: 100_000, junior: 50_000 };
-const TYPES = new Set(["person", "month", "rate", "category", "categoryRate", "payment", "expense", "source", "setting"]);
+const TYPES = new Set(["person", "month", "rate", "category", "categoryRate", "payment", "expense", "source", "setting", "debtRelief"]);
 const MONTH = /^(19[0-9]{2}|20[0-9]{2}|21[0-9]{2})-(0[1-9]|1[0-2])$/;
 const ID = /^[A-Za-z0-9._:@-]{1,140}$/;
 const CUSTOM_CATEGORY = /^cat-[a-f0-9]{32}$/;
@@ -140,6 +140,7 @@ function normalizeValue(type, key, value) {
       person: true, expense: true, source: key === "excel", setting: key === "collectionStartDay",
       month: validMonth(key), rate: validMonth(key), category: validCategory(key),
       payment: split > 0 && validId(owner) && validMonth(month),
+      debtRelief: split > 0 && validId(owner) && validMembershipDate(month),
       categoryRate: split > 0 && validCategory(owner) && validMonth(month)
     };
     if (!valid[type]) throw new Error("Некорректный ключ удалённой записи.");
@@ -184,6 +185,18 @@ function normalizeValue(type, key, value) {
           typeof value.waived !== "boolean") throw new Error("Некорректная запись взноса.");
       return { person: value.person, month: value.month, paid: amountValue(value.paid),
         waived: value.waived, note: str(value.note, 600, "") };
+    }
+    case "debtRelief": {
+      if (!validId(value.person) || !validMembershipDate(value.date) || key !== value.person + "@" + value.date ||
+          !Array.isArray(value.months) || value.months.length > 3600) throw new Error("Некорректная запись о списании долга.");
+      const months = value.months.map(entry => {
+        if (!entry || !validMonth(entry.month) || entry.month > value.date.slice(0, 7) || !validAmount(entry.amount) || !entry.amount) {
+          throw new Error("Некорректный месяц или сумма списания долга.");
+        }
+        return { month: entry.month, amount: entry.amount };
+      }).sort((a, b) => a.month.localeCompare(b.month));
+      if (new Set(months.map(entry => entry.month)).size !== months.length) throw new Error("Повторяется месяц списания долга.");
+      return { person: value.person, date: value.date, months };
     }
     case "expense":
       if (!validMonth(value.month)) throw new Error("Некорректный месяц расхода.");
@@ -297,6 +310,9 @@ export function collectEvents(...lists) {
     }
     if (type === "payment" && (!people.has(value.person) || !months.has(value.month))) {
       throw new Error("Взнос ссылается на отсутствующего участника или месяц.");
+    }
+    if (type === "debtRelief" && (!people.has(value.person) || value.months.some(entry => !months.has(entry.month)))) {
+      throw new Error("Списание долга ссылается на отсутствующего участника или месяц.");
     }
     if (type === "expense" && value && !months.has(value.month)) {
       throw new Error("Расход ссылается на отсутствующий месяц.");
@@ -413,8 +429,9 @@ export function ledger(events) {
     for (const [key, event] of latest) items[type].set(key, event.value);
   }
   const paymentRecords = [...items.payment.values()];
-  retainReferenced("month", [...paymentRecords, ...items.expense.values()].map(item => item.month));
-  retainReferenced("person", paymentRecords.map(payment => payment.person));
+  const reliefRecords = [...items.debtRelief.values()].filter(relief => relief.months.length);
+  retainReferenced("month", [...paymentRecords, ...items.expense.values(), ...reliefRecords.flatMap(relief => relief.months)].map(item => item.month));
+  retainReferenced("person", [...paymentRecords, ...reliefRecords].map(record => record.person));
   const neededCategories = new Set([...items.categoryRate.values()].map(rate => rate.category));
   for (const person of items.person.values()) {
     for (const term of person.terms) neededCategories.add(term.role);
@@ -424,18 +441,27 @@ export function ledger(events) {
   const orderedRates = [...items.rate].sort(([a], [b]) => a.localeCompare(b));
   const people = [...items.person].sort((a, b) => names.compare(a[1].name, b[1].name));
   const payments = new Map();
+  const reliefByMonth = new Map();
   const expenses = new Map();
   for (const payment of items.payment.values()) {
     const monthPayments = payments.get(payment.month) || new Map();
     monthPayments.set(payment.person, payment);
     payments.set(payment.month, monthPayments);
   }
+  for (const { person, date, months } of items.debtRelief.values()) {
+    if (!items.person.get(person)?.terms.some(term => term.leftOn === date)) continue;
+    for (const { month, amount } of months) {
+      const peopleRelief = reliefByMonth.get(month) || new Map();
+      peopleRelief.set(person, (peopleRelief.get(person) || 0) + amount);
+      reliefByMonth.set(month, peopleRelief);
+    }
+  }
   for (const [id, expense] of items.expense) {
     const monthExpenses = expenses.get(expense.month) || [];
     monthExpenses.push({ id, ...expense });
     expenses.set(expense.month, monthExpenses);
   }
-  return { items, people, payments, expenses, orderedMonths, orderedRates, groups, conflicts, ...categorySchedule(items) };
+  return { items, people, payments, reliefByMonth, expenses, orderedMonths, orderedRates, groups, conflicts, ...categorySchedule(items) };
 }
 
 export function change(state, type, key, value) {
@@ -472,6 +498,7 @@ export function status(row) {
   if (!row.role || row.role === "unset") return ["Без начисления", "neutral"];
   if (row.pendingStart && row.paid > 0) return ["Внесено заранее", "info"];
   if (row.pendingStart && row.plannedDue > 0) return ["Сбор не начался", "neutral"];
+  if (row.writtenOff && row.remaining === 0) return ["Долг списан", "neutral"];
   if (row.due === 0 && row.paid === 0) return ["Без начисления", "neutral"];
   if (row.paid > row.due) return ["Сверх взноса", "info"];
   if (row.remaining === 0) return [row.fromCredit > 0 ? "Сдано из переплаты" : "Сдано", "good"];
@@ -484,6 +511,7 @@ function monthEntries(state, period, cycle) {
   const open = state.items.month.has(period);
   const pendingStart = period > cycle;
   const payments = state.payments.get(period) || new Map();
+  const relief = state.reliefByMonth.get(period);
   const people = [];
   for (const [id, person] of state.people) {
     const term = activeTerm(person, period);
@@ -492,10 +520,12 @@ function monthEntries(state, period, cycle) {
     const role = term?.role;
     const paid = payment?.paid || 0;
     const waived = payment?.waived || false;
-    const plannedDue = open && !waived ? (rate[role] || 0) : 0;
+    const nominalDue = open && !waived ? (rate[role] || 0) : 0;
+    const writtenOff = Math.min(nominalDue, relief?.get(id) || 0);
+    const plannedDue = nominalDue - writtenOff;
     const due = pendingStart ? 0 : plannedDue;
     const covered = Math.min(due, paid);
-    people.push({ key: period, id, name: person.name, role, paid, due, plannedDue, pendingStart, waived,
+    people.push({ key: period, id, name: person.name, role, paid, due, plannedDue, pendingStart, waived, writtenOff,
       note: payment?.note || "", covered, fromCredit: 0, remaining: due - covered });
   }
   const expenses = state.expenses.get(period) || [];

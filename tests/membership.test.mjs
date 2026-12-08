@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { activeTerm, backupText, change, ledger, monthDetails, readBackup } from "../web/model.mjs";
-import { leaveMembership, localRosterDate, membershipAtDate, returnMembership, rosterDayInMonth } from "../web/membership.mjs";
+import { activeTerm, backupText, change, ledger, monthDetails, readBackup, status, totals } from "../web/model.mjs";
+import { leaveMembership, localRosterDate, membershipAtDate, planMembershipExit, returnMembership, rosterDayInMonth } from "../web/membership.mjs";
+import { appendLedgerAction, newActionHistory, replayLedgerAction } from "../web/undo.mjs";
 
 const start = { from: "2025-11", to: null, role: "junior" };
 const person = { name: "Участник", terms: [start] };
@@ -88,4 +89,66 @@ test("roster dates follow local calendar days and clamp short months", () => {
   assert.equal(localRosterDate(new Date(2026, 11, 4, 0, 0, 1)), "2026-12-04");
   assert.equal(rosterDayInMonth("2024-02", 31), "2024-02-29");
   assert.equal(rosterDayInMonth("2026-02", 31), "2026-02-28");
+});
+
+const exitDate = "2026-03-20";
+const exitNow = new Date(2026, 3, 20);
+const payment = (month, paid) => ["payment", "p@" + month, { person: "p", month, paid, waived: false, note: "Взнос" }];
+function exitFixture() {
+  const events = [];
+  for (const row of [
+    ["person", "p", { name: "Участник", terms: [{ ...start, from: "2026-01", role: "senior" }] }],
+    ["month", "2026-01", {}], ["month", "2026-02", {}], ["month", "2026-03", {}],
+    payment("2026-01", 100000), payment("2026-02", 25000)
+  ]) events.push(change(ledger(events), ...row));
+  return events;
+}
+
+function exitPlan(events, charge, writeOff, date = exitDate) {
+  const state = ledger(events);
+  return planMembershipExit(state, events, "p", state.items.person.get("p").terms[0], date, charge, writeOff, exitNow);
+}
+
+test("exit keeps debt by default and optionally writes off only the unpaid amount", () => {
+  const events = exitFixture();
+  const preserved = exitPlan(events, true, false);
+  assert.equal(preserved.amount, 175000);
+  assert.equal(totals(ledger([...events, ...preserved.additions]), undefined, exitNow).remaining, 175000);
+  const plan = exitPlan(events, true, true);
+  assert.equal(plan.amount, 175000);
+  const after = ledger(readBackup(backupText([...events, ...plan.additions])));
+  const result = totals(after, undefined, exitNow);
+  assert.equal(result.remaining, 0);
+  assert.equal(result.balance, 125000);
+  assert.equal(result.byPerson.get("p").credit, 0);
+  const [february] = monthDetails(after, "2026-02", exitNow).people;
+  assert.deepEqual([february.paid, february.writtenOff, february.remaining, february.note], [25000, 75000, 0, "Взнос"]);
+  assert.equal(status(february)[0], "Долг списан");
+  assert.equal(exitPlan(events, false, true).amount, 75000);
+});
+
+test("an exit write-off can be undone atomically or removed in the exit form", () => {
+  const events = exitFixture();
+  const plan = exitPlan(events, true, true);
+  const saved = appendLedgerAction(events, plan.additions, newActionHistory(), "дата выхода");
+  const undone = replayLedgerAction(saved.records, saved.history, "undo");
+  assert.equal(totals(ledger(undone.records), undefined, exitNow).remaining, 175000);
+  assert.equal(ledger(undone.records).items.person.get("p").terms[0].to, null);
+  const redone = replayLedgerAction(undone.records, undone.history, "redo");
+  assert.equal(totals(ledger(redone.records), undefined, exitNow).remaining, 0);
+  const edit = exitPlan(saved.records, true, false);
+  assert.equal(totals(ledger([...saved.records, ...edit.additions]), undefined, exitNow).remaining, 175000);
+});
+
+test("a later return and overpayment do not reopen or use up a written-off debt", () => {
+  const base = exitFixture();
+  const events = [...base, ...exitPlan(base, true, true).additions];
+  const returned = returnMembership(ledger(events).items.person.get("p"), "2026-04-04", "senior");
+  for (const row of [["person", "p", returned], ["month", "2026-04", {}], payment("2026-04", 130000)]) {
+    events.push(change(ledger(events), ...row));
+  }
+  const result = totals(ledger(events), undefined, exitNow);
+  assert.equal(result.balance, 255000);
+  assert.equal(result.remaining, 0);
+  assert.equal(result.byPerson.get("p").credit, 30000);
 });
