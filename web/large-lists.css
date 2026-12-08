@@ -8,6 +8,7 @@ kassa-rows {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
+.android-pull-refresh kassa-rows { overscroll-behavior-y: auto; }
 kassa-rows:focus-visible { outline: 2px solid #49a896; outline-offset: 2px; }
 kassa-rows.inside-history { max-height: none; overflow: visible; scrollbar-gutter: auto; }
 .history-scroll:has(kassa-rows) { overflow-anchor: none; }

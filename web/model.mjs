@@ -1,4 +1,4 @@
-export const VERSION = "0.3.0";
+export const VERSION = "0.3.1";
 import { listRevision } from "./list-lifecycle.mjs";
 export const FORMAT = "kassa-ledger";
 export const DEFAULT_LIST = Object.freeze({ id: "default", name: "Список Ниггадяев" });

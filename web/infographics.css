@@ -72,7 +72,7 @@
 .info-area { fill: #dcefeb; fill-opacity: .68; }
 .info-line { fill: none; stroke: var(--info-receipts); stroke-width: 2px; stroke-linejoin: round; stroke-linecap: round; }
 .info-cursor-chart { position: relative; }
-.info-frame[data-chart=balance] { cursor: crosshair; }
+.info-frame[data-chart=balance] { cursor: crosshair; touch-action: pan-y pinch-zoom; user-select: none; }
 .info-frame[data-chart=balance]:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .info-cursor-rule {
   position: absolute; z-index: 2; top: 0; bottom: 0; width: 0;

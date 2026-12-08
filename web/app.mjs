@@ -1,5 +1,5 @@
 import { asAmount, backupText, collectEvents, collectionPeriod, categoryName, change, collectionDay, collectionStartDate, labelMonth, ledger, MAX_BACKUP_BYTES, money, monthDetails, moveMonth, rateFor, readListBackup, status, todayMonth, totals, uid, validMembershipDate, validMonth, VERSION } from "./model.mjs";
-import { attachChartCursors, renderInfographics } from "./infographics.mjs";
+import { attachChartCursors, mountInfographics, prepareInfographics } from "./infographics.mjs";
 import { windowedList } from "./large-lists.mjs";
 import { checkStableRelease } from "./releases.mjs";
 import { importWorkbook } from "./xlsx.mjs";
@@ -11,7 +11,7 @@ import { createGoogleDriveSync } from "./google-drive-sync.mjs";
 import { createYandexDiskSync } from "./yandex-disk-sync.mjs";
 import { createSingleFileSync } from "./single-sync.mjs";
 import { AUTO_SYNC_DELAY_MS, createAutoCloudSync } from "./auto-cloud-sync.mjs";
-import { setupRefreshControls } from "./refresh-controls.mjs";
+import { setupRefreshControls, setupSectionSwipes } from "./refresh-controls.mjs";
 import { removedListState } from "./list-lifecycle.mjs";
 import { attachDraftHistory, enableUndoShortcuts, showLedgerHistory } from "./undo-ui.mjs";
 import { localRosterDate, membershipAtDate, planMembershipExit, returnMembership, rosterDayInMonth } from "./membership.mjs";
@@ -40,7 +40,7 @@ let participantSort = defaultParticipantSort;
 try { participantSort = readParticipantSort(localStorage.getItem(participantSortKey)); } catch { /* UI preference is optional. */ }
 let allMonths = false;
 let rosterDate = "";
-let infographicYear = "";
+let infographicYear = "", chartIdleTask;
 let syncLink, syncing = null, syncMessage = "", localSaving = false, syncTimer, toastTimer;
 let refreshTimer;
 let updateInfo, updateBusy = false, stableOffer;
@@ -58,9 +58,18 @@ try { if (localStorage.getItem("kassa.drive-provider") === "yandex") driveProvid
 let driveBusy = false, singleEngine, lifecycleFileSync = false, removedLists = [], catalogRefreshPending = false;
 let syncReady = false;
 const openDataSections = new Set();
+const androidHost = hasHost && !hasWindowsHost;
+const swipePreference = "kassa.section-swipes";
+const animationPreference = "kassa.section-animations";
+let sectionSwipes = true, sectionAnimations = true, mobileTabs;
+if (androidHost) {
+  try { sectionSwipes = localStorage.getItem(swipePreference) !== "off"; } catch { /* Optional UI preference. */ }
+  try { sectionAnimations = localStorage.getItem(animationPreference) !== "off"; } catch { /* Optional UI preference. */ }
+  mobileTabs = setupSectionSwipes(main, () => sectionSwipes && !openingList, fillSection, navigateToSection, () => sectionAnimations);
+}
 let wheelDelta = 0, lastMonthWheel = 0;
 const refreshControls = setupRefreshControls({
-  android: hasHost && !hasWindowsHost, onRefresh: refreshData, onError: showError,
+  android: androidHost, onRefresh: refreshData, onError: showError,
   available: () => hasHost && syncReady && !openingList && !changingPreference && !localSaving
 });
 const autoCloud = createAutoCloudSync({
@@ -177,7 +186,7 @@ function monthPicker(selected = period) {
   const previous = validMonth(moveMonth(period, -1)) ? "" : " disabled";
   const next = validMonth(moveMonth(period, 1)) ? "" : " disabled";
   return `<div class="month-picker"><button type="button" class="button icon" aria-label="Предыдущий месяц" data-action="back-month"${previous}>‹</button>
-    <div class="period-field"><input id="period" aria-label="Месяц кассы" title="Колёсико мыши переключает месяц" type="month" min="1900-01" max="2199-12" value="${selected}">
+    <div class="period-field"><input id="period" class="period" aria-label="Месяц кассы" title="Колёсико мыши переключает месяц" type="month" min="1900-01" max="2199-12" value="${selected}">
     ${selected ? "" : '<span aria-hidden="true" class="period-placeholder">Выбрать месяц</span>'}</div>
     <button type="button" class="button icon" aria-label="Следующий месяц" data-action="next-month"${next}>›</button></div>`;
 }
@@ -192,7 +201,7 @@ function participantSortControls() {
   const options = Object.entries(participantSortFields).map(([field, { label }]) =>
     `<option value="${field}"${field === primary.field ? " selected" : ""}>${label}</option>`).join("");
   return `<div class="participant-sort">
-    <select id="participant-sort-field" aria-label="Сортировка"><button type="button"><selectedcontent></selectedcontent></button>${options}</select>
+    <select id="participant-sort-field" class="participant-sort-field" aria-label="Сортировка"><button type="button"><selectedcontent></selectedcontent></button>${options}</select>
     <button type="button" class="button icon" data-action="reverse-participant-sort" aria-label="${safe(sortDirectionLabel(primary))}"
       title="${safe(sortDirectionLabel(primary))}">${primary.reverse ? "↓" : "↑"}</button>
     <button type="button" class="button compact" data-action="reset-participant-sort" aria-label="Сбросить сортировку" title="Сбросить сортировку"${participantSort === defaultParticipantSort ? " hidden" : ""}><span class="sort-reset-label">Сбросить</span><span class="sort-reset-icon" aria-hidden="true">↺</span></button>
@@ -341,14 +350,14 @@ function renderPeople() {
   const date = rosterAsOf(), month = date.slice(0, 7);
   const active = state.people.filter(([, person]) => membershipAtDate(person, date).active).length;
   const picker = `<div class="month-picker"><button type="button" class="button icon" aria-label="Предыдущий месяц" data-action="back-roster"${validMonth(moveMonth(month, -1)) ? "" : " disabled"}>‹</button>
-    <input id="roster-date" aria-label="Состав на дату" title="Колёсико мыши переключает месяц" type="date" min="1900-01-01" max="2199-12-31" value="${date}">
+    <input id="roster-date" class="roster-date" aria-label="Состав на дату" title="Колёсико мыши переключает месяц" type="date" min="1900-01-01" max="2199-12-31" value="${date}">
     <button type="button" class="button icon" aria-label="Следующий месяц" data-action="next-roster"${validMonth(moveMonth(month, 1)) ? "" : " disabled"}>›</button></div>`;
   return heading("Состав", "На " + rosterDateText(date) + " · в составе " + active + " · всего в истории " + everyone,
     `<div class="roster-calendar">${picker}${action("Сегодня", "today-roster", "", "secondary")}</div>
      <div class="period-actions">${action("Категории", "show-categories")}${action("+ Участник", "person", "", "primary")}</div>`, "Касса", "period-heading roster-heading") +
     `<section class="panel participant-panel"><div class="panel-head participant-toolbar participant-tools roster-participant-toolbar"><div class="filter"><input id="person-filter" type="search" aria-label="Поиск в составе" placeholder="Найти участника" value="${safe(searched)}"></div>
-      <select id="roster-filter" aria-label="Показать участников"><button type="button"><selectedcontent></selectedcontent></button><option value="all"${rosterFilter === "all" ? " selected" : ""}>Все</option><option value="active"${rosterFilter === "active" ? " selected" : ""}>В составе</option><option value="archived"${rosterFilter === "archived" ? " selected" : ""}>Вне состава</option></select>
-      ${participantSortControls()}</div><div id="people-records">${personRows()}</div></section>`;
+      <select id="roster-filter" class="roster-filter" aria-label="Показать участников"><button type="button"><selectedcontent></selectedcontent></button><option value="all"${rosterFilter === "all" ? " selected" : ""}>Все</option><option value="active"${rosterFilter === "active" ? " selected" : ""}>В составе</option><option value="archived"${rosterFilter === "archived" ? " selected" : ""}>Вне состава</option></select>
+      ${participantSortControls()}</div><div id="people-records" class="people-records">${personRows()}</div></section>`;
 }
 
 function moneyRow(label, expected, received, remaining, key, fromCredit = 0, writtenOff = 0) {
@@ -448,7 +457,7 @@ function folderButtons() {
 function folderStatus() {
   return `${folderLink ? `<p>Папка <strong>${safe(folderLink.label)}</strong></p>` : ""}
     <p id="folder-status" class="hint" role="status">${safe(folderMessage)}</p>
-    <div id="folder-warnings">${folderWarningDetails()}</div>`;
+    <div id="folder-warnings" class="folder-warnings">${folderWarningDetails()}</div>`;
 }
 
 function folderWarningDetails() {
@@ -519,7 +528,7 @@ function drivePanelContent() {
       ? `<button type="button" class="button primary" data-action="drive-sync"${disabled}>Синхронизировать все списки</button>
          <button type="button" class="button" data-action="drive-sign-out"${disabled}>Выйти из аккаунта</button>`
       : `<button type="button" class="button primary" data-action="drive-sign-in"${disabled}>${account.login}</button>`}</div></div>
-    ${session.connected ? `<div id="drive-identity">${driveIdentityContent()}</div>` : ""}
+    ${session.connected ? `<div id="drive-identity" class="drive-identity">${driveIdentityContent()}</div>` : ""}
     <p class="hint" role="status">${safe(account.message || session.reason)}</p>
     ${account.warnings?.length ? `<details><summary>Что не удалось сверить (${account.warnings.length})</summary><ul>
       ${account.warnings.map(item => `<li>${safe(item)}</li>`).join("")}</ul></details>` : ""}`;
@@ -657,8 +666,10 @@ function renderData() {
     ${conflicts ? `<section class="panel"><div class="panel-head"><div><h2>Разные версии записей</h2><p>Выбери, какие изменения оставить.</p></div></div>${conflicts}</section>` : ""}
     ${hasHost ? `<section class="panel cloud-panel"><h2>Синхронизация</h2><p>Изменения отправляются в выбранное облако через 5 секунд после последней правки. Чтобы получить их на другом устройстве, нажми «Обновить данные» вверху.</p>
       <div id="drive-panel">${drivePanelContent()}</div>${fileSyncTools()}</section>` : ""}
-    ${listManagement()}${activeList ? listSettings() : ""}${renderUpdatePanel()}
-    <p class="hint">Версия ${VERSION}</p></div>`;
+    ${listManagement()}${activeList ? listSettings() : ""}
+    ${androidHost ? dataSection("navigation", "Навигация", `<label class="checkbox"><input type="checkbox" id="section-swipes"${sectionSwipes ? " checked" : ""}>Переключать разделы свайпом</label>
+      <label class="checkbox"><input type="checkbox" id="section-animations"${sectionAnimations ? " checked" : ""}>Анимации переходов</label>`, true) : ""}
+    ${renderUpdatePanel()}</div>`;
 }
 
 function preferenceButtons(setting) {
@@ -671,7 +682,16 @@ function preferenceButtons(setting) {
   }).join("");
 }
 
+function stableUpdateButton() {
+  return `<button type="button" class="button" data-action="check-stable"${updateBusy ? " disabled" : ""}>Проверить обновления</button>`;
+}
+
 function renderUpdatePanel() {
+  return `<section class="panel"><h2>Обновления приложения</h2><p class="hint">Версия ${VERSION}</p>
+    <div class="panel-actions">${stableUpdateButton()}</div>${localUpdateSettings()}</section>`;
+}
+
+function localUpdateSettings() {
   if (!hasWindowsHost) return "";
   const source = updateInfo?.source || "Загрузки";
   const disabled = updateBusy ? " disabled" : "";
@@ -680,7 +700,7 @@ function renderUpdatePanel() {
   return dataSection("updates", "Локальные обновления Windows", `<p>${installHint}</p>
     <p class="hint">Папка обновлений · <span id="update-source">${safe(source)}</span></p>
     <div class="panel-actions"><button type="button" class="button primary" data-action="check-app-update"${disabled}>Проверить в папке</button>
-    <button type="button" class="button" data-action="choose-update-source"${disabled}>Выбрать папку</button>${preferenceButtons("source")}</div>`, true);
+    <button type="button" class="button" data-action="choose-update-source"${disabled}>Выбрать папку</button>${preferenceButtons("source")}</div>`);
 }
 
 function setUpdateBusy(busy) {
@@ -787,12 +807,36 @@ function render() {
     if (button.dataset.key === page) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
   }
-  const views = { month: renderMonth, people: renderPeople, summary: renderSummary,
-    infographics: () => renderInfographics(state, infographicYear), data: renderData };
-  const alert = state.conflicts.length && page !== "data" ?
-    `<div class="note warning noticebar">Есть расхождения между копиями. ${action("Посмотреть", "nav", "data", "compact")}</div>` : "";
-  main.innerHTML = alert + views[page]();
+  mobileTabs?.updateHighlight();
+  fillSection(main, page);
+  warmChartView();
   main.setAttribute("aria-busy", "false");
+}
+
+function sectionNotice(key) {
+  return state.conflicts.length && key !== "data" ?
+    `<div class="note warning noticebar">Есть расхождения между копиями. ${action("Посмотреть", "nav", "data", "compact")}</div>` : "";
+}
+
+// Prepare the next chart screen only during spare time on an adjacent tab.
+function warmChartView() {
+  if (!androidHost || !window.requestIdleCallback || chartIdleTask != null ||
+      !["summary", "data"].includes(page) || !state.orderedMonths.length) return;
+  chartIdleTask = requestIdleCallback(deadline => {
+    chartIdleTask = null;
+    if (!document.hidden && !openingList && !dialog.open && deadline.timeRemaining() > 10 &&
+        ["summary", "data"].includes(page)) {
+      prepareInfographics(state, infographicYear, sectionNotice("infographics"));
+    }
+  });
+}
+
+function fillSection(target, key) {
+  const views = { month: renderMonth, people: renderPeople, summary: renderSummary,
+    data: renderData };
+  const alert = sectionNotice(key);
+  if (key === "infographics") mountInfographics(target, state, infographicYear, alert);
+  else target.innerHTML = alert + views[key]();
 }
 
 function updateCollectionPeriod() {
@@ -1378,8 +1422,18 @@ function selectPeriod(value, toMonthPage = false, follow = false) {
   if (toMonthPage) window.scrollTo(0, 0);
 }
 
+function navigateToSection(key) {
+  if (openingList || (!database && !catalog)) return;
+  page = key;
+  render();
+  window.scrollTo(0, 0);
+}
+
 const actions = {
-  nav: key => { page = key; render(); window.scrollTo(0, 0); },
+  nav: (key, button) => {
+    if (mobileTabs && button.closest(".navigation")) mobileTabs.select(button);
+    else navigateToSection(key);
+  },
   today: () => selectPeriod(collectionPeriod(state), false, true),
   "all-months": () => { allMonths = !allMonths; render(); },
   "back-month": () => selectPeriod(moveMonth(period, -1)),
@@ -1492,6 +1546,17 @@ main.addEventListener("toggle", event => {
 }, true);
 
 main.addEventListener("change", async event => {
+  if (event.target.id === "section-animations") {
+    sectionAnimations = event.target.checked;
+    try { localStorage.setItem(animationPreference, sectionAnimations ? "on" : "off"); } catch { /* Optional UI preference. */ }
+    mobileTabs.resetMotion();
+    return;
+  }
+  if (event.target.id === "section-swipes") {
+    sectionSwipes = event.target.checked;
+    try { localStorage.setItem(swipePreference, sectionSwipes ? "on" : "off"); } catch { /* Optional UI preference. */ }
+    return;
+  }
   if (event.target.id === "participant-sort-field") {
     const field = event.target.value;
     if (Object.hasOwn(participantSortFields, field)) setParticipantSort(prioritizeParticipantSort(participantSort, field));
@@ -1879,5 +1944,5 @@ try {
   }
 } catch (error) {
   main.setAttribute("aria-busy", "false");
-  main.innerHTML = heading(document.title) + `<section class="panel"><h2>Локальная база недоступна</h2><p>${safe(error.message)}</p></section>`;
+  main.innerHTML = heading(document.title) + `<section class="panel"><h2>Локальная база недоступна</h2><p>${safe(error.message)}</p>${stableUpdateButton()}</section>`;
 }

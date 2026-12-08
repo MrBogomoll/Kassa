@@ -1,4 +1,4 @@
-import { categoryName, labelMonth, money, monthDetails, moveMonth } from "./model.mjs";
+import { categoryName, collectionPeriod, labelMonth, money, monthDetails, moveMonth } from "./model.mjs";
 
 const infMonthName = new Intl.DateTimeFormat("ru-RU", { month: "short", timeZone: "UTC" });
 const infAxisFormat = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 2 });
@@ -97,7 +97,7 @@ export function attachChartCursors(main) {
   if (main.hasAttribute("data-chart-cursors")) return;
   main.setAttribute("data-chart-cursors", "");
   const seriesByFrame = new WeakMap();
-  let active, lastPointer;
+  let active, lastPointer, drag, finishedDrag = false;
   const frameAt = target => target?.closest?.(".info-frame[data-chart]");
   const barAt = target => target?.closest?.(".info-group");
 
@@ -110,8 +110,7 @@ export function attachChartCursors(main) {
     active.rule.hidden = active.tip.hidden = true;
     active = null;
   }
-  function pointAt(frame, clientX) {
-    const box = frame.getBoundingClientRect();
+  function pointAt(frame, clientX, box = frame.getBoundingClientRect()) {
     return Math.floor((clientX - box.left) / Math.max(1, box.width) * series(frame).length);
   }
   function barIndex(bar) {
@@ -163,6 +162,16 @@ export function attachChartCursors(main) {
     active = {frame, tip, rule, index, pinned};
   }
   main.addEventListener("pointermove", event => {
+    if (drag?.id === event.pointerId) {
+      if (!drag.moving) {
+        const dx = Math.abs(event.clientX - drag.x), dy = Math.abs(event.clientY - drag.y);
+        if (Math.max(dx, dy) < 5) return;
+        if (dy > dx) { drag = null; return; }
+        drag.moving = true;
+      }
+      show(drag.frame, pointAt(drag.frame, event.clientX, drag.bounds), true);
+      return;
+    }
     const frame = frameAt(event.target);
     if (frame && event.pointerType !== "touch") show(frame, pointAt(frame, event.clientX));
   });
@@ -171,8 +180,26 @@ export function attachChartCursors(main) {
   });
   main.addEventListener("pointerdown", event => {
     lastPointer = event.pointerType;
-    if (!frameAt(event.target) && !event.target.closest(".info-cursor-tip")) dismiss();
+    finishedDrag = false;
+    const frame = frameAt(event.target);
+    if (!event.isPrimary) { drag = null; return; }
+    if (frame?.dataset.chart === "balance" && event.button === 0) {
+      drag = { frame, id: event.pointerId, x: event.clientX, y: event.clientY,
+        bounds: frame.getBoundingClientRect(), moving: false };
+      frame.setPointerCapture(event.pointerId);
+    } else if (!frame && !event.target.closest(".info-cursor-tip")) dismiss();
   });
+  main.addEventListener("pointerup", event => {
+    if (drag?.id !== event.pointerId) return;
+    finishedDrag = drag.moving;
+    if (finishedDrag) show(drag.frame, pointAt(drag.frame, event.clientX, drag.bounds), true);
+    drag = null;
+  });
+  const cancelDrag = event => {
+    if (drag?.id === event.pointerId) drag = null;
+  };
+  main.addEventListener("pointercancel", cancelDrag);
+  main.addEventListener("lostpointercapture", cancelDrag);
   main.addEventListener("click", event => {
     const frame = frameAt(event.target);
     if (!frame || event.detail === 0) return;
@@ -183,7 +210,7 @@ export function attachChartCursors(main) {
       const bar = barAt(event.target);
       show(frame, bar ? barIndex(bar) : pointAt(frame, event.clientX), true);
     } else if (frame.dataset.chart === "balance") {
-      show(frame, pointAt(frame, event.clientX));
+      show(frame, pointAt(frame, event.clientX), finishedDrag);
     }
   }, true);
   main.addEventListener("focusin", event => {
@@ -214,6 +241,7 @@ export function attachChartCursors(main) {
   }, true);
   new MutationObserver(() => {
     if (active && !main.contains(active.frame)) dismiss();
+    if (drag && !main.contains(drag.frame)) drag = null;
   }).observe(main, {childList: true});
   window.addEventListener("resize", dismiss);
 }
@@ -227,14 +255,14 @@ function infLegend(style, label) {
 }
 
 function infMonthlyTable(months) {
-  return `<details class="info-table-details"><summary>Суммы по месяцам</summary><div class="table-scroll">
+  return `<div class="table-scroll">
     <table class="list-table">
       <thead><tr><th scope="col">Месяц</th><th scope="col" class="numeric">Собрано</th>
       <th scope="col" class="numeric">Потрачено</th><th scope="col" class="numeric">Остаток</th></tr></thead>
       <tbody>${[...months].reverse().map(month => `<tr><th scope="row">${infEscape(month.label)}</th>
         <td class="numeric">${money(month.received)}</td><td class="numeric">${money(month.spent)}</td>
         <td class="numeric">${money(month.balance)}</td></tr>`).join("")}</tbody>
-    </table></div></details>`;
+    </table></div>`;
 }
 
 function infFlow(data) {
@@ -252,14 +280,13 @@ function infFlow(data) {
       <span class="info-month-label" aria-hidden="true">${infEscape(month.short)}${data.multiYear ? `<small>${month.key.slice(0, 4)}</small>` : ""}</span></button>`;
   }).join("");
 
-  const tracked = data.monthly.filter(month => month.open);
   return `<section class="panel info-flow info-cursor-chart"><div class="info-panel-head"><div><h2>Поступления и расходы</h2>
       <p>По месяцам, ₽</p></div><div class="info-legend">${infLegend("info-paid", "Собрано")}
       ${infLegend("info-spent", "Потрачено")}</div></div>
     ${largest ? "" : '<p class="info-explanation">За выбранный период движений по кассе нет.</p>'}
     <div class="info-plot info-flow-plot${data.multiYear ? " info-multiyear" : ""}" style="--infographic-columns:${data.monthly.length}">
       ${infPlot(scale, `<div class="info-groups">${groups}</div>`, data.monthly, "flow")}
-    </div>${infCursorTip()}${infMonthlyTable(tracked)}</section>`;
+    </div>${infCursorTip()}<details class="info-table-details"><summary>Суммы по месяцам</summary></details></section>`;
 }
 
 function infBalance(data) {
@@ -318,8 +345,7 @@ function infCategories(categories) {
     }).join("")}</div></section>`;
 }
 
-export function renderInfographics(state, year = "", now = new Date()) {
-  const data = infData(state, year, now);
+function infographicMarkup(data) {
   const chooser = data.years.length ? `<label class="info-year"><span>Период</span>
       <select id="infographics-year" aria-label="Период инфографики"><option value="all"${data.selected === "all" ? " selected" : ""}>За всё время</option>${data.years.map(option =>
         `<option value="${option}"${option === data.selected ? " selected" : ""}>${option}</option>`).join("")}
@@ -334,4 +360,34 @@ export function renderInfographics(state, year = "", now = new Date()) {
     ${infMetric("Потрачено", data.spent, range)}
     ${infMetric("Остаток", data.balance, "На конец показанного периода", true)}</div>
     <div class="info-charts">${infFlow(data)}${infBalance(data)}${infContribution(data)}${infCategories(data.categories)}</div>`;
+}
+
+// Keep only the selected period for each immutable ledger. The collection cycle
+// can change the figures without any edits to the list.
+const chartViews = new WeakMap();
+export function prepareInfographics(state, year, notice, now = new Date()) {
+  const cycle = collectionPeriod(state, now);
+  let view = chartViews.get(state);
+  if (!view || view.year !== year || view.cycle !== cycle) {
+    const data = infData(state, year, now);
+    const fragment = document.createElement("template");
+    fragment.innerHTML = notice + infographicMarkup(data);
+    const details = fragment.content.querySelector(".info-table-details");
+    function expandTable() {
+      if (!details.open) return;
+      details.insertAdjacentHTML("beforeend", infMonthlyTable(data.monthly.filter(month => month.open)));
+      details.removeEventListener("toggle", expandTable);
+    }
+    details?.addEventListener("toggle", expandTable);
+    view = { year, cycle, nodes: [...fragment.content.children], picker: fragment.content.querySelector(".info-year select") };
+    chartViews.set(state, view);
+  }
+  return view;
+}
+
+export function mountInfographics(target, state, year, notice) {
+  const view = prepareInfographics(state, year, notice);
+  // An inert swipe preview temporarily strips IDs. Restore the live year selector.
+  if (view.picker) view.picker.id = "infographics-year";
+  if (view.nodes[0].parentNode !== target) target.replaceChildren(...view.nodes);
 }
