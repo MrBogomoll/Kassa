@@ -29,6 +29,8 @@ final class AndroidUpdates {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final String repo;
     private boolean downloading, installerVisible;
+    private int downloadPercent = -1;
+    private String permissionRequestId;
 
     AndroidUpdates(KassaActivity activity) {
         this.activity = activity;
@@ -52,7 +54,7 @@ final class AndroidUpdates {
             try {
                 Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + activity.getPackageName()));
                 activity.startActivityForResult(settings, SETTINGS_SCREEN);
-                respond(id, "permissionRequired", null);
+                permissionRequestId = id;
             } catch (RuntimeException error) {
                 pending.edit().clear().commit();
                 throw new IOException("Открой настройки Android и разреши установку приложений из этого источника.");
@@ -72,9 +74,14 @@ final class AndroidUpdates {
         if (tag == null) return;
         long age = System.currentTimeMillis() - pending.getLong("time", 0L);
         pending.edit().clear().commit();
-        if (repo.isEmpty() || age < 0 || age > 60L * 60L * 1000L) return;
-        if (canInstall()) download(null, tag);
-        else respond(null, null, "Установка обновления отменена. Её можно повторить в приложении.");
+        String id = permissionRequestId;
+        permissionRequestId = null;
+        if (repo.isEmpty() || age < 0 || age > 60L * 60L * 1000L) {
+            respond(id, "cancelled", null);
+            return;
+        }
+        if (canInstall()) download(id, tag);
+        else respond(id, null, "Установка обновления отменена. Её можно повторить в приложении.");
     }
 
     void activityResult(int code) {
@@ -84,6 +91,7 @@ final class AndroidUpdates {
 
     private void download(String id, String tag) {
         downloading = true;
+        setProgress(0);
         worker.execute(() -> {
             File temp = null;
             try {
@@ -91,12 +99,13 @@ final class AndroidUpdates {
                 File dir = UpdateFileProvider.directory(activity);
                 if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Не удалось открыть хранилище обновлений.");
                 temp = File.createTempFile("update-", ".apk", dir);
-                release.download(temp);
+                release.download(temp, percent -> activity.runOnUiThread(() -> setProgress(percent)));
                 verifyPackage(temp, release.version);
                 File apk = new File(dir, release.sha256 + ".apk");
                 if (!temp.renameTo(apk)) throw new IOException("Не удалось подготовить проверенный APK.");
                 activity.runOnUiThread(() -> {
                     downloading = false;
+                    setProgress(-1);
                     if (activity.isDestroyed() || activity.isFinishing()) return;
                     try {
                         if (!canInstall()) throw new IOException("Android отозвал разрешение на установку.");
@@ -106,7 +115,7 @@ final class AndroidUpdates {
                     } catch (Exception error) { respond(id, null, errorText(error)); }
                 });
             } catch (Exception error) {
-                activity.runOnUiThread(() -> { downloading = false; respond(id, null, errorText(error)); });
+                activity.runOnUiThread(() -> { downloading = false; setProgress(-1); respond(id, null, errorText(error)); });
             } finally { if (temp != null && temp.isFile()) temp.delete(); }
         });
     }
@@ -168,6 +177,17 @@ final class AndroidUpdates {
         if (error instanceof java.net.SocketTimeoutException) return "GitHub не ответил вовремя. Повтори попытку.";
         if (error instanceof java.net.UnknownHostException) return "Не удалось подключиться к GitHub. Проверь интернет.";
         return error.getMessage() == null ? "Не удалось установить обновление." : error.getMessage();
+    }
+
+    void replayProgress() {
+        if (downloading) setProgress(downloadPercent);
+    }
+
+    private void setProgress(int percent) {
+        downloadPercent = percent;
+        try {
+            activity.postToWeb(new JSONObject().put("type", "updateProgress").put("percent", percent));
+        } catch (org.json.JSONException ignored) { }
     }
 
     private void respond(String id, String status, String error) {

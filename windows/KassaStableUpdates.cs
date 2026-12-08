@@ -20,7 +20,7 @@ internal sealed partial class KassaUpdates
 
     internal sealed record StablePackage(string DisplayVersion, Version Version, Uri Url, long Size, string Hash);
 
-    public async Task<UpdateResult> InstallStableAsync(string? expectedTag, Version current, CancellationToken closing)
+    public async Task<UpdateResult> InstallStableAsync(string? expectedTag, Version current, CancellationToken closing, Action<int> progress)
     {
         using var resource = typeof(KassaUpdates).Assembly.GetManifestResourceStream("Kassa.release-repository");
         using var reader = resource is null ? null : new StreamReader(resource);
@@ -49,7 +49,7 @@ internal sealed partial class KassaUpdates
             using var release = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
             var package = ReadPackage(release.RootElement, repository, expectedTag, current);
             Directory.CreateDirectory(CacheFolder);
-            await DownloadPackageAsync(ReleaseClient, package, stagedFile, token);
+            await DownloadPackageAsync(ReleaseClient, package, stagedFile, token, progress);
             // Preserve Windows' Internet-zone handling when starting the downloaded file.
             await File.WriteAllTextAsync(stagedFile + ":Zone.Identifier", "[ZoneTransfer]\r\nZoneId=3\r\n", token);
             using var lease = new FileStream(stagedFile, FileMode.Open, FileAccess.Read, FileShare.Read, 81920, true);
@@ -123,7 +123,7 @@ internal sealed partial class KassaUpdates
         throw new InvalidOperationException("В выпуске нет подходящего проверяемого установщика Windows.");
     }
 
-    internal static async Task DownloadPackageAsync(HttpClient client, StablePackage package, string destination, CancellationToken token)
+    internal static async Task DownloadPackageAsync(HttpClient client, StablePackage package, string destination, CancellationToken token, Action<int>? progress = null)
     {
         var url = package.Url;
         for (int attempt = 0; attempt < 6; attempt++)
@@ -150,12 +150,19 @@ internal sealed partial class KassaUpdates
             using var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, true);
             var buffer = new byte[81920];
             long total = 0;
+            int lastPercent = 0;
             int read;
             while ((read = await input.ReadAsync(buffer, token)) != 0)
             {
                 total += read;
                 if (total > package.Size) throw new InvalidOperationException("Загружено больше данных, чем указано в выпуске.");
                 await output.WriteAsync(buffer.AsMemory(0, read), token);
+                int percent = (int)(total * 100 / package.Size);
+                if (percent != lastPercent)
+                {
+                    lastPercent = percent;
+                    progress?.Invoke(percent);
+                }
             }
             if (total != package.Size) throw new InvalidOperationException("Загрузка установщика прервалась. Повторите попытку.");
             return;

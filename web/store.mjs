@@ -230,6 +230,10 @@ export const hasWindowsHost = Boolean(webview2 && !android);
 
 function receiveNative(message) {
   const reply = typeof message === "string" ? JSON.parse(message) : message;
+  if (reply?.type === "updateProgress") {
+    globalThis.dispatchEvent(new CustomEvent("kassa-update-progress", { detail: reply.percent }));
+    return;
+  }
   const waiting = pendingNative.get(reply?.id);
   if (!waiting) return;
   pendingNative.delete(reply.id);

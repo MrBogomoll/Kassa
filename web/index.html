@@ -81,6 +81,12 @@
   <svg class="swipe-edge" viewBox="0 0 32 200" preserveAspectRatio="none" focusable="false" aria-hidden="true">
     <path d="M-2 0H0C0 40 31 68 31 100S0 160 0 200H-2" fill="var(--panel)" stroke="var(--line)" vector-effect="non-scaling-stroke"/>
   </svg>
+  <div id="update-progress" hidden>
+    <div class="update-ring" role="progressbar" aria-label="Загрузка обновления" aria-valuemin="0" aria-valuemax="100">
+      <span aria-hidden="true"></span>
+    </div>
+    <span class="update-phase" role="status"></span>
+  </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="dialog" aria-labelledby="modal-title"><div id="dialog-content" class="dialog-content"></div></dialog>
   <input id="import-xlsx" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>

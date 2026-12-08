@@ -87,7 +87,9 @@ final class StableRelease {
         throw new IOException("В релизе отсутствует проверяемый APK для Android.");
     }
 
-    void download(File file) throws Exception {
+    interface Progress { void report(int percent); }
+
+    void download(File file, Progress progress) throws Exception {
         URL location = new URL(url);
         long started = System.nanoTime();
         for (int hop = 0; hop <= 5; hop++) {
@@ -105,7 +107,7 @@ final class StableRelease {
                 long length = conn.getContentLengthLong();
                 if (length >= 0 && length != size) throw new IOException("Размер APK не совпадает с релизом.");
                 try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(file)) {
-                    copyVerified(in, out, started);
+                    copyVerified(in, out, started, progress);
                 }
                 return;
             } finally { conn.disconnect(); }
@@ -113,10 +115,11 @@ final class StableRelease {
         throw new IOException("Слишком много перенаправлений при скачивании APK.");
     }
 
-    void copyVerified(InputStream in, OutputStream out, long started) throws Exception {
+    void copyVerified(InputStream in, OutputStream out, long started, Progress progress) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         byte[] buffer = new byte[65536];
         long done = 0;
+        int lastPercent = 0;
         int length;
         while ((length = in.read(buffer)) != -1) {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Скачивание APK прервано.");
@@ -125,6 +128,11 @@ final class StableRelease {
             if (System.nanoTime() - started > 600_000_000_000L) throw new IOException("Истекло время скачивания APK.");
             hash.update(buffer, 0, length);
             out.write(buffer, 0, length);
+            int percent = (int) (done * 100 / size);
+            if (percent != lastPercent) {
+                lastPercent = percent;
+                progress.report(percent);
+            }
         }
         if (done != size || !sha256.equals(hex(hash.digest()))) throw new IOException("Проверка размера или контрольной суммы APK не прошла.");
     }

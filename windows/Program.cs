@@ -198,7 +198,8 @@ internal sealed partial class KassaWindow : Form
                     var version = Assembly.GetExecutingAssembly().GetName().Version
                         ?? throw new InvalidOperationException("Не удалось определить версию приложения.");
                     if (action == "installStableUpdate")
-                        return await _updates.InstallStableAsync(root.GetProperty("tag").GetString(), version, _closing.Token);
+                        return await _updates.InstallStableAsync(root.GetProperty("tag").GetString(), version, _closing.Token,
+                            percent => Reply(new { type = "updateProgress", percent }));
                     return await _updates.CheckAsync(this, version);
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)

@@ -86,6 +86,10 @@ public final class KassaActivity extends Activity {
         web.getSettings().setJavaScriptCanOpenWindowsAutomatically(false);
         web.addJavascriptInterface(new Host(), "AndroidKassa");
         web.setWebViewClient(new WebViewClient() {
+            @Override public void onPageFinished(WebView view, String url) {
+                if (ORIGIN.equals(url)) updates.replayProgress();
+            }
+
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !ORIGIN.equals(request.getUrl().toString());
             }
@@ -521,9 +525,15 @@ public final class KassaActivity extends Activity {
             JSONObject reply = new JSONObject().put("id", id).put("ok", error == null);
             if (error == null) reply.put("data", data == null ? JSONObject.NULL : data);
             else reply.put("error", error);
+            postToWeb(reply);
+        } catch (org.json.JSONException ignored) { }
+    }
+
+    void postToWeb(JSONObject reply) {
+        try {
             String payload = JSONObject.quote(reply.toString());
             runOnUiThread(() -> {
-                if (web != null && !isDestroyed() && ORIGIN.equals(web.getUrl())) web.evaluateJavascript("window.kassaNativeReceive(" + payload + ")", null);
+                if (web != null && !isDestroyed() && ORIGIN.equals(web.getUrl())) web.evaluateJavascript("window.kassaNativeReceive?.(" + payload + ")", null);
             });
         } catch (Exception ignored) {
             // Losing the WebView does not remove local data.

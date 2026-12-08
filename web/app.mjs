@@ -44,6 +44,7 @@ let infographicYear = "", chartIdleTask;
 let syncLink, syncing = null, syncMessage = "", localSaving = false, syncTimer, toastTimer;
 let refreshTimer;
 let updateInfo, updateBusy = false, stableOffer;
+const updateProgress = document.querySelector("#update-progress");
 let nativeHistory = {}, changingPreference = false;
 let cloudProvider, pendingCloud;
 let folderLink, folderEngine, folderHistory = {}, folderMessage = "", folderWarnings = [];
@@ -682,6 +683,28 @@ function preferenceButtons(setting) {
   }).join("");
 }
 
+function placeUpdateProgress() {
+  const view = dialog.open && modal.querySelector("#stable-update");
+  const parent = view || document.body;
+  if (updateProgress.parentNode !== parent) parent.append(updateProgress);
+}
+
+function showDownloadProgress(percent) {
+  if (!Number.isInteger(percent) || percent < -1 || percent > 100) return;
+  updateProgress.hidden = percent < 0;
+  if (percent < 0) return;
+  placeUpdateProgress();
+  const ring = updateProgress.querySelector(".update-ring");
+  ring.style.setProperty("--fill", percent + "%");
+  ring.setAttribute("aria-valuenow", percent);
+  ring.firstElementChild.textContent = percent + "%";
+  const phase = updateProgress.querySelector(".update-phase");
+  const label = percent === 100 ? "Проверяем файл…" : "Скачиваем обновление…";
+  if (phase.textContent !== label) phase.textContent = label;
+}
+
+window.addEventListener("kassa-update-progress", event => showDownloadProgress(event.detail));
+
 function stableUpdateButton() {
   return `<button type="button" class="button" data-action="check-stable"${updateBusy ? " disabled" : ""}>Проверить обновления</button>`;
 }
@@ -763,7 +786,8 @@ async function installStable() {
   const { tag, version } = stableOffer;
   stableOffer = null;
   setUpdateBusy(true);
-  showUpdateState(view, "Загружаем версию " + version + ". После проверки файла откроется установщик.");
+  showUpdateState(view, "Обновление до версии " + version);
+  showDownloadProgress(0);
   try {
     const result = await hostCall("installStableUpdate", { tag });
     const notices = {
@@ -777,7 +801,7 @@ async function installStable() {
     if (!showUpdateState(view, notice)) message(notice);
   } catch (error) {
     showUpdateFailure(view, error);
-  } finally { setUpdateBusy(false); }
+  } finally { showDownloadProgress(-1); setUpdateBusy(false); }
 }
 
 async function useUpdater(hostAction) {
@@ -934,6 +958,7 @@ function openModal(title, body, submitLabel, onSubmit, extra = "") {
     });
   }
   dialog.showModal();
+  if (!updateProgress.hidden) placeUpdateProgress();
 }
 
 function editPayment(id) {
@@ -1699,6 +1724,7 @@ dialog.addEventListener("close", () => {
   pressedBackdrop = false;
   if (dialog.open) return;
   discardCloudSelection();
+  placeUpdateProgress();
   modal.replaceChildren();
   if (deferredRender) {
     deferredRender = false;
