@@ -386,8 +386,8 @@ function moneyRow(entry, personal = false) {
   return `<tr><td>${left}</td><td class="numeric">${money(expected)}${creditUsed}${relief}</td><td class="numeric">${money(received)}</td><td class="numeric">${money(remaining)}</td>${payment}</tr>`;
 }
 
-function summaryHeaders(name, balanceLabel) {
-  return `<thead><tr><th scope="col">${name}</th><th scope="col" class="numeric">Начислено</th><th scope="col" class="numeric">Собрано</th><th scope="col" class="numeric">${balanceLabel}</th></tr></thead>`;
+function summaryHeaders(name) {
+  return `<thead><tr><th scope="col">${name}</th><th scope="col" class="numeric">Начислено</th><th scope="col" class="numeric">Собрано</th><th scope="col" class="numeric">Недостача</th></tr></thead>`;
 }
 
 function summaryPersonRows(total) {
@@ -403,18 +403,18 @@ function summaryPersonRows(total) {
     rate: rates[active?.role] ?? 0, membership: active ? 0 : 1
   }));
   return windowedList(sorted, ({ id, person, active, item }) => {
-    const balance = item.credit > 0 ? "+" + money(item.credit) : (item.remaining ? "−" : "") + money(item.remaining);
+    const shortfall = item.credit ? "−" + money(item.credit) : money(item.remaining);
     const details = [byMembership ? (active ? "В составе сейчас" : "Вне состава сейчас") : "",
       byRate && active ? categoryName(state, active.role) + " · " + money(rates[active.role] ?? 0) : ""].filter(Boolean).join(" · ");
     const hint = details ? `<small class="participant-summary-detail">${safe(details)}</small>` : "";
-    return `<tr><td>${action(person.name, "history", id, "compact")}${hint}</td><td class="numeric">${money(item.expected)}</td><td class="numeric">${money(item.received)}</td><td class="numeric">${balance}</td></tr>`;
-  }, { label: "Итоги по участникам", head: summaryHeaders("Участник", "Баланс"), columns: 4 });
+    return `<tr><td>${action(person.name, "history", id, "compact")}${hint}</td><td class="numeric">${money(item.expected)}</td><td class="numeric">${money(item.received)}</td><td class="numeric">${shortfall}</td></tr>`;
+  }, { label: "Итоги по участникам", head: summaryHeaders("Участник"), columns: 4 });
 }
 
 function renderSummary(monthHeader) {
   const total = totals(state);
   const byMonth = windowedList([...total.periods].reverse(), item => moneyRow(item),
-    { label: "Итоги по месяцам", head: summaryHeaders("Период", "Недостача"), columns: 4 });
+    { label: "Итоги по месяцам", head: summaryHeaders("Период"), columns: 4 });
   const metrics = monthHeader ? monthMetrics(total, total.balance, "За всё время", coveredHint(total)) :
     `<div class="metrics summary-metrics">${metric("Остаток кассы", total.balance, "", true)}${metric("Собрано", total.received, "Взносов")}
     ${metric("Потрачено", total.spent)}${metric("Недостача", total.remaining, "После зачёта личных переплат")}</div>`;
@@ -679,16 +679,24 @@ function listManagement() {
 
 function exportExcelDialog() {
   const owner = database, list = activeList;
-  openModal("Экспорт в Excel", `<p>В отчёт по списку «${safe(list.name)}» войдут все открытые месяцы, имена участников, их взносы, долги и расходы с описаниями.</p>
+  openModal("Экспорт в Excel", `<p>В книгу «${safe(list.name)}» войдут все открытые месяцы, имена участников, их взносы, долги и расходы с описаниями.</p>
     ${state.conflicts.length ? '<p class="hint">В списке есть разные версии записей. В отчёт попадут суммы, которые сейчас показывает «Касса».</p>' : ""}
+    <label>Запас для ведения кассы в Excel
+      <select name="reserve">
+        <option value="0">Только отчёт на сегодня</option>
+        <option value="1">1 год и 10 новых участников</option>
+        <option value="5" selected>5 лет и 30 новых участников</option>
+        <option value="10">10 лет и 100 новых участников</option>
+      </select>
+    </label>
     <label class="checkbox"><input type="checkbox" name="notes">Добавить примечания к взносам</label>
-    <p class="hint">Файл .xlsx можно открыть без «Кассы». Для восстановления списка используй «Создать копию».</p>`,
+    <p class="hint">На листе «Памятка» есть инструкция для нового ответственного. Изменения в Excel останутся в файле. Для восстановления списка используй «Создать копию».</p>`,
   "Сохранить .xlsx", async (data, form) => {
     form.querySelector('[type="submit"]').textContent = "Подготовка…";
     try {
       const current = ledger(await owner.read());
       const now = new Date();
-      const bytes = await exportWorkbook(current, list.name, { now, notes: data.has("notes") });
+      const bytes = await exportWorkbook(current, list.name, { now, notes: data.has("notes"), reserve: Number(data.get("reserve")) });
       if (database !== owner || !dialog.open || !modal.contains(form)) return;
       const saved = await saveWorkbook(listFilename(list) + "-" + localRosterDate(now) + ".xlsx", bytes);
       if (saved) message("Отчёт Excel сохранён.");

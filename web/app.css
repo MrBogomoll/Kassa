@@ -355,6 +355,24 @@ progress::-webkit-progress-value { background-color: #1b9178; }
 .list-table tr:first-child th { border-top: 0; }
 .list-table .numeric { text-align: right; white-space: nowrap; }
 .table-scroll { overflow-x: auto; }
+#summary-records kassa-rows .list-table { table-layout: auto; min-width: 0; }
+#summary-records th:first-child { min-width: 5rem; }
+#summary-records .button { max-width: 100%; }
+@container (max-width: 365px) {
+  #summary-records :is(th, td) { padding-inline: 3px; }
+  #summary-records :is(th, td):first-child { padding-left: 0; }
+  #summary-records :is(th, td):last-child { padding-right: 0; }
+  #summary-records .button { padding-inline: 5px; }
+}
+@container (max-width: 300px) {
+  #summary-records :is(table, thead, tbody, tr) { display: grid; grid-template-columns: repeat(3, minmax(max-content, 1fr)); }
+  #summary-records :is(thead, tbody, tr) { grid-template-columns: subgrid; grid-column: 1 / -1; }
+  #summary-records kassa-rows thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+  #summary-records th:first-child { display: none; }
+  #summary-records td:first-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-right: 0; }
+  #summary-records .participant-summary-detail { margin-top: 0; }
+  #summary-records td.numeric { border-top: 0; padding-top: 0; }
+}
 .month-summary :is(.list-table th, .list-table td, .button) { white-space: nowrap; }
 @container workspace (max-width: 500px) {
   .month-summary .list-table :is(th, td) { padding-inline: 4px; }

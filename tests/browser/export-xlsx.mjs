@@ -59,6 +59,8 @@ for sheet in xml("xl/workbook.xml").findall(".//{*}sheet"):
     for cell in root.iterfind(".//{*}c"):
         if cell.get("t") == "inlineStr":
             cells.append(cell.findtext("{*}is/{*}t"))
+        elif cell.get("t") == "str" and cell.findtext("{*}v"):
+            cells.append(cell.findtext("{*}v"))
         elif cell.get("t", "n") == "n" and cell.findtext("{*}v"):
             cells.append(float(cell.findtext("{*}v")))
 print(json.dumps(sheets))
@@ -89,8 +91,13 @@ try {
     await dialog.waitFor({ state: "hidden" });
     await page.locator('.navigation [data-key="data"]').click();
 
-    for (const [index, notes] of [false, true, false].entries()) {
+    const reserves = ["5", "1", "0", "10"];
+    for (const [index, reserve] of reserves.entries()) {
+      const notes = index === 1;
       await page.locator('[data-action="export-xlsx"]').click();
+      const capacity = dialog.locator("select[name=reserve]");
+      assert.equal(await capacity.inputValue(), "5");
+      if (reserve !== "5") await capacity.selectOption(reserve);
       const checkbox = dialog.locator("input[name=notes]");
       assert.equal(await checkbox.isChecked(), false);
       if (notes) await checkbox.check();
@@ -101,12 +108,20 @@ try {
       assert.equal(request.action, "exportXlsx");
       assert.equal(request.filename, "Kassa-Команда-2025-12-20.xlsx");
       const sheets = workbook(request.base64);
-      assert.deepEqual(Object.keys(sheets), ["Сводка", "Взносы", "Начисления", "Расходы"]);
+      assert.deepEqual(Object.keys(sheets), ["Сводка", "Взносы", "Состав", "Расходы", "Начисления", "Памятка", "Расчёт"]);
       assert.ok(sheets["Сводка"].includes("Команда"));
       assert.ok(sheets["Сводка"].includes(254.75)); // Cash after the expense.
       assert.ok(sheets["Взносы"].includes(name));
+      assert.ok(sheets["Взносы"].includes("Недостача"));
       assert.ok(sheets["Взносы"].includes(375.25));
       assert.ok(sheets["Взносы"].includes(624.75)); // Two junior months, one partial payment.
+      assert.ok(sheets["Состав"].includes(name));
+      assert.ok(sheets["Состав"].includes(500));
+      assert.equal(sheets["Памятка"].includes("Новый месяц"), reserve !== "0");
+      const lastMonth = Date.UTC(2025 + Number(reserve), 11, 1) / 86400000 + 25569;
+      assert.ok(sheets["Сводка"].includes(lastMonth));
+      assert.ok(sheets["Взносы"].includes(lastMonth));
+      assert.ok(sheets["Состав"].includes(lastMonth));
       assert.equal(sheets["Начисления"].filter(value => value === name).length, 2);
       assert.equal(sheets["Начисления"].includes("Примечание"), notes);
       assert.ok(sheets["Расходы"].includes(expense));
@@ -116,8 +131,8 @@ try {
       assert.ok(!cells.includes("Другой список"));
     }
     await page.locator('[data-action="export"]').click();
-    await page.waitForFunction(() => window.files.length === 4);
-    const copy = await page.evaluate(() => window.files[3]);
+    await page.waitForFunction(count => window.files.length === count + 1, reserves.length);
+    const copy = await page.evaluate(() => window.files.at(-1));
     assert.equal(copy.action, "export");
     assert.match(copy.filename, /\.json$/);
     assert.deepEqual(JSON.parse(copy.text), JSON.parse(fixture));
