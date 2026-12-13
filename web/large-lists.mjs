@@ -76,6 +76,18 @@ if (typeof customElements !== "undefined" && !customElements.get("kassa-rows")) 
       this.frame = 0;
     }
 
+    // Keep measurements across a payment edit. Reverting to estimated heights
+    // would move the visible rows even if we restored the same scrollTop.
+    restorePosition(previous, top) {
+      if (previous.config.items.length === this.config.items.length) {
+        this.heights = previous.heights.slice();
+        this.sumHeights();
+        this.draw();
+      }
+      this.scroller.scrollTop = top;
+      this.draw();
+    }
+
     makeSpacer() {
       const node = document.createElement(this.config.head ? "tbody" : "div");
       node.className = "window-spacer";

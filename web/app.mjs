@@ -3,7 +3,8 @@ import { attachChartCursors, mountInfographics, prepareInfographics } from "./in
 import { windowedList } from "./large-lists.mjs";
 import { checkStableRelease } from "./releases.mjs";
 import { importWorkbook } from "./xlsx.mjs";
-import { connectCatalog, connectDatabase, hasHost, hasWindowsHost, hostCall, saveDownload } from "./store.mjs";
+import { exportWorkbook } from "./report-xlsx.mjs";
+import { connectCatalog, connectDatabase, hasHost, hasWindowsHost, hostCall, saveDownload, saveWorkbook } from "./store.mjs";
 import { selectedValueButton, setupListPicker } from "./list-picker.mjs";
 import { cloudInstructions, cloudPickerFields, listFilename, preferredCloud, rememberCloud } from "./cloud-files.mjs";
 import { createFolderSync } from "./folder-sync.mjs";
@@ -183,11 +184,11 @@ function monthMetrics(detail, balance, scope, receivedHint) {
     ${metric("Остаток кассы", balance, "За всё время", true)}${metric("Потрачено", detail.spent, scope)}</div>`;
 }
 
-function monthPicker(selected = period) {
+function monthPicker(selected = period, id = "period") {
   const previous = validMonth(moveMonth(period, -1)) ? "" : " disabled";
   const next = validMonth(moveMonth(period, 1)) ? "" : " disabled";
   return `<div class="month-picker"><button type="button" class="button icon" aria-label="Предыдущий месяц" data-action="back-month"${previous}>‹</button>
-    <div class="period-field"><input id="period" class="period" aria-label="Месяц кассы" title="Колёсико мыши переключает месяц" type="month" min="1900-01" max="2199-12" value="${selected}">
+    <div class="period-field"><input id="${id}" class="period" aria-label="Месяц кассы" title="Колёсико мыши переключает месяц" type="month" min="1900-01" max="2199-12" value="${selected}">
     ${selected ? "" : '<span aria-hidden="true" class="period-placeholder">Выбрать месяц</span>'}</div>
     <button type="button" class="button icon" aria-label="Следующий месяц" data-action="next-month"${next}>›</button></div>`;
 }
@@ -236,6 +237,14 @@ function monthlyPaymentRank(row) {
   return row.pendingStart ? contributionRank(row.plannedDue, row.paid) : contributionRank(row.due, row.covered);
 }
 
+function quickPaymentButton(entry) {
+  if (!entry.remaining) return "";
+  const key = entry.id + "@" + entry.key;
+  const label = safe(`Внести ${money(entry.remaining)} · ${entry.name} · ${labelMonth(entry.key)}`);
+  return `<button type="button" class="button secondary quick-payment" data-action="quick-payment"
+    data-key="${safe(key)}" data-amount="${entry.remaining}" title="${label}" aria-label="${label}">+</button>`;
+}
+
 function monthlyRecords(detail) {
   const query = filter.toLocaleLowerCase("ru").trim();
   const matches = detail.people.filter(entry => entry.name.toLocaleLowerCase("ru").includes(query));
@@ -253,7 +262,7 @@ function monthlyRecords(detail) {
       <div><b>${money(entry.paid)}</b>${detail.pendingStart ? "" : `<small>Взнос ${money(entry.due)}</small>`}
         ${entry.fromCredit ? `<small>Из переплаты ${money(entry.fromCredit)}</small>` : ""}
         ${entry.writtenOff ? `<small>Списано ${money(entry.writtenOff)}</small>` : ""}</div><div><span class="chip ${tone}">${text}</span></div>
-      ${action("Править", "payment", entry.id, "compact")}</div>`;
+      <div class="payment-actions">${action("Править", "payment", entry.id, "compact")}${quickPaymentButton(entry)}</div></div>`;
     }, { label: "Взносы участников" })}</div>`;
 }
 
@@ -283,7 +292,8 @@ function renderMonth() {
       <div class="participant-tools"><div class="filter"><input id="filter" type="search" aria-label="Поиск участника" placeholder="Поиск" value="${safe(filter)}"></div>
       ${participantSortControls()}</div></div>
       ${duePeople ? `<progress class="progress" max="${duePeople}" value="${done}" aria-label="Полностью покрытые взносы"></progress>` : ""}
-      <div id="month-records">${monthlyRecords(detail)}</div></section>
+      <div id="month-records">${monthlyRecords(detail)}</div>
+      <div class="month-picker-bottom">${monthPicker(period, "period-bottom")}</div></section>
       <section class="panel"><div class="panel-head"><h2>Расходы</h2>${action("+ Расход", "expense", "", "primary compact")}</div>
       ${detail.expenses.length ? detail.expenses.map(item => `<div class="expense"><span>${safe(item.note || "Расход")}<b>${money(item.amount)}</b></span>
       ${action("Править", "expense", item.id, "compact")}</div>`).join("") : empty("Расходов пока нет.")}</section>
@@ -361,11 +371,19 @@ function renderPeople() {
       ${participantSortControls()}</div><div id="people-records" class="people-records">${personRows()}</div></section>`;
 }
 
-function moneyRow(label, expected, received, remaining, key, fromCredit = 0, writtenOff = 0) {
-  const left = key ? action(label, "jump", key, "compact") : safe(label);
+function moneyRow(entry, personal = false) {
+  const { key, remaining, fromCredit, writtenOff } = entry;
+  const expected = personal ? entry.due : entry.expected;
+  const received = personal ? entry.paid : entry.received;
+  const label = labelMonth(key);
+  const left = personal
+    ? `<button type="button" class="button compact history-month" data-action="jump" data-key="${key}" aria-label="${label}" title="${label}">
+        <span>${label}</span><span>${label.slice(0, 3)} ${key.slice(0, 4)}</span></button>`
+    : action(label, "jump", key, "compact");
   const creditUsed = fromCredit ? `<small class="credit-applied">Из переплаты <span>${money(fromCredit)}</span></small>` : "";
   const relief = writtenOff ? `<small class="credit-applied">Списано <span>${money(writtenOff)}</span></small>` : "";
-  return `<tr><td>${left}</td><td class="numeric">${money(expected)}${creditUsed}${relief}</td><td class="numeric">${money(received)}</td><td class="numeric">${money(remaining)}</td></tr>`;
+  const payment = personal ? `<td class="history-payment">${quickPaymentButton(entry)}</td>` : "";
+  return `<tr><td>${left}</td><td class="numeric">${money(expected)}${creditUsed}${relief}</td><td class="numeric">${money(received)}</td><td class="numeric">${money(remaining)}</td>${payment}</tr>`;
 }
 
 function summaryHeaders(name, balanceLabel) {
@@ -395,7 +413,7 @@ function summaryPersonRows(total) {
 
 function renderSummary(monthHeader) {
   const total = totals(state);
-  const byMonth = windowedList([...total.periods].reverse(), item => moneyRow(labelMonth(item.key), item.expected, item.received, item.remaining, item.key),
+  const byMonth = windowedList([...total.periods].reverse(), item => moneyRow(item),
     { label: "Итоги по месяцам", head: summaryHeaders("Период", "Недостача"), columns: 4 });
   const metrics = monthHeader ? monthMetrics(total, total.balance, "За всё время", coveredHint(total)) :
     `<div class="metrics summary-metrics">${metric("Остаток кассы", total.balance, "", true)}${metric("Собрано", total.received, "Взносов")}
@@ -655,8 +673,29 @@ function listManagement() {
     <p>${activeList ? `Выбран список «${safe(activeList.name)}».` : "На этом устройстве нет открытых списков."}</p></div></div>
     <div class="panel-actions">${activeList ? action("Создать копию", "export") : action("Создать список", "new-list", "", "primary")}
     ${action("Загрузить копию", "pick-json")}${activeList && !hasLedgerEntries() ? action("Импортировать Excel", "pick-xlsx") : ""}
-    ${activeList ? action("Удалить список", "remove-list", activeList.id, "danger") : ""}</div>
+    ${activeList ? action("Экспорт в Excel", "export-xlsx", "", "secondary") + action("Удалить список", "remove-list", activeList.id, "danger") : ""}</div>
     ${removed ? dataSection("trash", "Скрытые и удалённые (" + removedLists.length + ")", removed) : ""}</section>`;
+}
+
+function exportExcelDialog() {
+  const owner = database, list = activeList;
+  openModal("Экспорт в Excel", `<p>В отчёт по списку «${safe(list.name)}» войдут все открытые месяцы, имена участников, их взносы, долги и расходы с описаниями.</p>
+    ${state.conflicts.length ? '<p class="hint">В списке есть разные версии записей. В отчёт попадут суммы, которые сейчас показывает «Касса».</p>' : ""}
+    <label class="checkbox"><input type="checkbox" name="notes">Добавить примечания к взносам</label>
+    <p class="hint">Файл .xlsx можно открыть без «Кассы». Для восстановления списка используй «Создать копию».</p>`,
+  "Сохранить .xlsx", async (data, form) => {
+    form.querySelector('[type="submit"]').textContent = "Подготовка…";
+    try {
+      const current = ledger(await owner.read());
+      const now = new Date();
+      const bytes = await exportWorkbook(current, list.name, { now, notes: data.has("notes") });
+      if (database !== owner || !dialog.open || !modal.contains(form)) return;
+      const saved = await saveWorkbook(listFilename(list) + "-" + localRosterDate(now) + ".xlsx", bytes);
+      if (saved) message("Отчёт Excel сохранён.");
+    } finally {
+      form.querySelector('[type="submit"]').textContent = "Сохранить .xlsx";
+    }
+  });
 }
 
 function renderData() {
@@ -893,9 +932,16 @@ function reload(items, redraw = true) {
   events = items;
   state = ledger(items);
   updateCollectionPeriod();
-  deferredRender = !redraw;
+  const historyView = dialog.open && modal.querySelector(".contribution-history");
+  deferredRender = !redraw || Boolean(historyView);
   refreshHistoryButtons();
-  if (redraw) render();
+  if (historyView) fillHistory(historyView);
+  else if (redraw) {
+    const list = main.querySelector("#month-records kassa-rows");
+    const top = list?.scrollTop;
+    render();
+    if (list) main.querySelector("#month-records kassa-rows")?.restorePosition(list, top);
+  }
 }
 
 async function writeLocal(operation) {
@@ -959,6 +1005,34 @@ function openModal(title, body, submitLabel, onSubmit, extra = "") {
   }
   dialog.showModal();
   if (!updateProgress.hidden) placeUpdateProgress();
+}
+
+// Several months can be tapped before IndexedDB has finished the first write.
+// Resolve each key against the newly settled ledger, never against the selected month.
+let quickPayments = Promise.resolve();
+function quickPayment(key, button) {
+  const owner = database;
+  const split = key.lastIndexOf("@");
+  const id = key.slice(0, split), month = key.slice(split + 1);
+  button.disabled = true;
+  quickPayments = quickPayments.then(async () => {
+    if (database !== owner) return;
+    const entry = monthDetails(state, month).people.find(row => row.id === id);
+    if (!entry?.remaining) return;
+    if (entry.remaining !== Number(button.dataset.amount))
+      throw new Error("Сумма взноса изменилась. Проверь остаток и нажми ещё раз.");
+    if (state.conflicts.some(item => item.type === "payment" && item.key === key))
+      throw new Error("Сначала выбери версию этого взноса в разделе «Данные».");
+    await commit([change(state, "payment", key, {
+      person: id, month, paid: entry.paid + entry.remaining, waived: entry.waived, note: entry.note
+    })], "взнос · " + entry.name + " · " + labelMonth(month));
+  }).catch(error => {
+    const alert = dialog.open && modal.querySelector(".contribution-history .form-error");
+    if (!alert) return showError(error);
+    alert.textContent = error.message;
+    alert.hidden = false;
+  }).finally(() => { button.disabled = false; });
+  return quickPayments;
 }
 
 function editPayment(id) {
@@ -1133,16 +1207,29 @@ function returnPerson(id) {
 function history(id) {
   const person = state.items.person.get(id);
   if (!person) return;
-  const item = totals(state).byPerson.get(id);
-  const rows = [...(item?.history || [])].reverse();
-  const head = '<thead><tr><th>Месяц</th><th class="numeric">Взнос</th><th class="numeric">Внесено</th><th class="numeric">Долг</th></tr></thead>';
-  const table = rows.length ? windowedList(rows, entry =>
-    moneyRow(labelMonth(entry.key), entry.due, entry.paid, entry.remaining, entry.key, entry.fromCredit, entry.writtenOff),
-  { head, columns: 4, label: "История по месяцам" }) : empty("Истории взносов пока нет.");
-  openModal(person.name, `<div class="contribution-history"><div class="contribution-totals">${contributionTotals(item?.remaining ?? 0, item?.received ?? 0, "", item?.credit ?? 0)}</div>
-    <div class="history-scroll" role="region" aria-label="История взносов по месяцам"${rows.length ? ' tabindex="0"' : ""}>
+  openModal(person.name, `<div class="contribution-history" data-person="${safe(id)}">
+    <div class="contribution-totals" aria-live="polite"></div>
+    <p class="form-error" role="alert" hidden></p>
+    <div class="history-scroll" role="region" aria-label="История взносов по месяцам" tabindex="0">
       <p class="hint">Взносы по всем открытым месяцам. Освобождения учтены в начислениях.</p>
-      ${table}</div></div>`);
+      <div class="history-rows"></div>
+    </div></div>`);
+  fillHistory(modal.querySelector(".contribution-history"));
+}
+
+function fillHistory(view) {
+  const item = totals(state).byPerson.get(view.dataset.person);
+  const rows = [...(item?.history || [])].reverse();
+  const head = '<thead><tr><th>Месяц</th><th class="numeric">Взнос</th><th class="numeric">Внесено</th><th class="numeric">Долг</th><th class="history-payment" aria-label="Внести остаток"></th></tr></thead>';
+  const scroll = view.querySelector(".history-scroll");
+  const top = scroll.scrollTop;
+  const list = scroll.querySelector("kassa-rows");
+  view.querySelector(".contribution-totals").innerHTML = contributionTotals(item?.remaining ?? 0, item?.received ?? 0, "", item?.credit ?? 0);
+  view.querySelector(".form-error").hidden = true;
+  view.querySelector(".history-rows").innerHTML = rows.length ? windowedList(rows, entry => moneyRow(entry, true),
+    { head, columns: 5, label: "История по месяцам" }) : empty("Истории взносов пока нет.");
+  if (list) scroll.querySelector("kassa-rows")?.restorePosition(list, top);
+  else scroll.scrollTop = top;
 }
 
 function rateFields(from, amount, fixed = false) {
@@ -1447,6 +1534,16 @@ function selectPeriod(value, toMonthPage = false, follow = false) {
   if (toMonthPage) window.scrollTo(0, 0);
 }
 
+function pickMonth(value, control) {
+  const bottom = control.closest(".month-picker-bottom");
+  const y = bottom?.getBoundingClientRect().top;
+  selectPeriod(value);
+  if (!bottom) return;
+  const next = main.querySelector(".month-picker-bottom");
+  if (next) window.scrollBy(0, next.getBoundingClientRect().top - y);
+  else window.scrollTo(0, 0);
+}
+
 function navigateToSection(key) {
   if (openingList || (!database && !catalog)) return;
   page = key;
@@ -1461,13 +1558,14 @@ const actions = {
   },
   today: () => selectPeriod(collectionPeriod(state), false, true),
   "all-months": () => { allMonths = !allMonths; render(); },
-  "back-month": () => selectPeriod(moveMonth(period, -1)),
-  "next-month": () => selectPeriod(moveMonth(period, 1)),
+  "back-month": (_, button) => pickMonth(moveMonth(period, -1), button),
+  "next-month": (_, button) => pickMonth(moveMonth(period, 1), button),
   jump: key => selectPeriod(key, true),
   undo: () => stepLedger("undo"),
   redo: () => stepLedger("redo"),
   "open-month": async () => { await commit([change(state, "month", period, {})], "открытие месяца · " + labelMonth(period)); },
   payment: editPayment,
+  "quick-payment": quickPayment,
   expense: editExpense,
   "delete-expense": deleteExpense,
   person: editPerson,
@@ -1498,6 +1596,7 @@ const actions = {
     else message("У участника должен быть хотя бы один период.", true);
   },
   "pick-xlsx": () => excelInput.click(),
+  "export-xlsx": exportExcelDialog,
   "pick-json": () => jsonInput.click(),
   export: async () => {
     const list = activeList;
@@ -1539,7 +1638,7 @@ document.addEventListener("click", event => {
 });
 
 main.addEventListener("wheel", event => {
-  const field = event.target.closest("#period, #roster-date");
+  const field = event.target.closest("input.period, #roster-date");
   if (!field || event.ctrlKey || event.metaKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return;
   event.preventDefault();
   const direction = Math.sign(event.deltaY);
@@ -1559,8 +1658,8 @@ main.addEventListener("wheel", event => {
   const next = moveMonth(period, direction);
   if (!validMonth(next)) return;
   const focused = document.activeElement === field;
-  selectPeriod(next);
-  if (focused) main.querySelector("#period")?.focus({ preventScroll: true });
+  pickMonth(next, field);
+  if (focused) document.getElementById(field.id)?.focus({ preventScroll: true });
 }, { passive: false });
 
 main.addEventListener("toggle", event => {
@@ -1628,8 +1727,8 @@ main.addEventListener("change", async event => {
     render();
     main.querySelector("#infographics-year")?.focus({ preventScroll: true });
   }
-  if (event.target.id === "period") {
-    try { selectPeriod(event.target.value); } catch (error) { showError(error); }
+  if (event.target.matches("input.period")) {
+    try { pickMonth(event.target.value, event.target); } catch (error) { showError(error); }
   }
   if (event.target.id === "roster-filter") {
     rosterFilter = event.target.value;

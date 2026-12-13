@@ -9,6 +9,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
+import android.util.Base64;
 import android.view.ViewGroup;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
@@ -40,6 +41,7 @@ public final class KassaActivity extends Activity {
     private static final int CLOUD_PICK = 15;
     private static final int SYNC_TREE = 16;
     private static final int MAX_BYTES = 16 * 1024 * 1024;
+    private static final String XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
     static final int READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private WebView web;
@@ -118,8 +120,7 @@ public final class KassaActivity extends Activity {
                 try {
                     Intent picker = documentPicker(Intent.ACTION_OPEN_DOCUMENT, "*/*");
                     picker.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                        "application/json", "text/plain", "application/octet-stream",
-                        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                        "application/json", "text/plain", "application/octet-stream", XLSX_MIME
                     });
                     startActivityForResult(picker, FILE);
                 } catch (RuntimeException error) {
@@ -141,14 +142,21 @@ public final class KassaActivity extends Activity {
                 JSONObject request = new JSONObject(message);
                 String id = request.getString("id");
                 if (!id.matches("request-[a-f0-9]{32}")) return;
-                runOnUiThread(() -> handle(id, request));
+                // Decode large workbooks on the WebView bridge thread, before opening the picker.
+                if ("exportXlsx".equals(request.optString("action"))) {
+                    try {
+                        byte[] bytes = workbookBytes(request);
+                        request.remove("base64");
+                        runOnUiThread(() -> handle(id, request, bytes));
+                    } catch (Exception error) { send(id, null, nice(error)); }
+                } else runOnUiThread(() -> handle(id, request, null));
             } catch (Exception ignored) {
                 // Invalid bridge messages have no reply destination.
             }
         }
     }
 
-    private void handle(String id, JSONObject request) {
+    private void handle(String id, JSONObject request, byte[] workbook) {
         if (web == null || isDestroyed() || isFinishing() || !ORIGIN.equals(web.getUrl())) return;
         try {
             switch (request.getString("action")) {
@@ -194,9 +202,10 @@ public final class KassaActivity extends Activity {
                 case "installStableUpdate":
                     updates.start(id, request.getString("tag"));
                     break;
-                case "export": {
+                case "export":
+                case "exportXlsx": {
                     ensurePickerFree();
-                    pendingExport = exportBytes(request);
+                    pendingExport = workbook != null ? workbook : exportBytes(request);
                     pendingId = id;
                     startActivityForResult(savePicker(request), EXPORT);
                     break;
@@ -333,8 +342,27 @@ public final class KassaActivity extends Activity {
         return bytes;
     }
 
+    static byte[] workbookBytes(JSONObject request) throws Exception {
+        String filename = request.getString("filename");
+        if (filename.length() <= 5 || !filename.regionMatches(true, filename.length() - 5, ".xlsx", 0, 5))
+            throw new IOException("Для книги Excel нужно расширение .xlsx.");
+        String encoded = request.getString("base64");
+        if (encoded.length() > ((MAX_BYTES + 2) / 3) * 4) throw new IOException("Книга Excel превышает 16 МБ.");
+        byte[] bytes;
+        try {
+            bytes = Base64.decode(encoded, Base64.NO_WRAP);
+        } catch (IllegalArgumentException error) {
+            throw new IOException("Не удалось прочитать данные книги Excel.", error);
+        }
+        if (bytes.length > MAX_BYTES) throw new IOException("Книга Excel превышает 16 МБ.");
+        if (bytes.length < 30 || bytes[0] != 'P' || bytes[1] != 'K' || bytes[2] != 3 || bytes[3] != 4)
+            throw new IOException("Некорректный файл Excel.");
+        return bytes;
+    }
+
     private static Intent savePicker(JSONObject request) {
-        return documentPicker(Intent.ACTION_CREATE_DOCUMENT, "application/json")
+        boolean workbook = "exportXlsx".equals(request.optString("action"));
+        return documentPicker(Intent.ACTION_CREATE_DOCUMENT, workbook ? XLSX_MIME : "application/json")
                 .putExtra(Intent.EXTRA_TITLE, request.optString("filename", "Касса.json")
                         .replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_"));
     }
@@ -461,7 +489,7 @@ public final class KassaActivity extends Activity {
                     return;
                 }
                 if (requestCode == EXPORT) {
-                    if (export == null) throw new IOException("Открой сохранение копии ещё раз.");
+                    if (export == null) throw new IOException("Открой сохранение файла ещё раз.");
                     write(uri, export);
                     send(id, true, null);
                     return;

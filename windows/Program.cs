@@ -247,6 +247,27 @@ internal sealed partial class KassaWindow : Form
                 var unlinkList = SelectedList();
                 await ChangeSyncFile(() => unlinkList.Choose(null, ValidateSyncFile));
                 return null;
+            case "exportXlsx":
+                var workbookName = Path.GetFileName(root.GetProperty("filename").GetString()) ?? "";
+                if (workbookName.Length is 0 or > 180 || workbookName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                    !Path.GetExtension(workbookName).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+                    workbookName = "Касса.xlsx";
+                using (var picker = new SaveFileDialog
+                {
+                    Title = "Сохранить отчёт Excel",
+                    Filter = "Книга Excel (*.xlsx)|*.xlsx",
+                    DefaultExt = "xlsx",
+                    FileName = workbookName,
+                    RestoreDirectory = true
+                })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return false;
+                    var target = picker.FileName;
+                    if (!Path.GetExtension(target).Equals(".xlsx", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Сохрани отчёт с расширением .xlsx.");
+                    await Task.Run(() => AtomicWrite(target, ValidateXlsx(root)));
+                    return true;
+                }
             case "export":
                 using (var picker = new SaveFileDialog
                 {
@@ -336,6 +357,15 @@ internal sealed partial class KassaWindow : Form
         if (text.Length > FileLimit || Utf8.GetByteCount(text) > FileLimit)
             throw new InvalidOperationException("Копия превышает 16 МБ.");
         return Utf8.GetBytes(text);
+    }
+
+    private static byte[] ValidateXlsx(JsonElement root)
+    {
+        if (!root.TryGetProperty("base64", out var encoded) || encoded.ValueKind != JsonValueKind.String ||
+            !encoded.TryGetBytesFromBase64(out var bytes) || !bytes.AsSpan().StartsWith("PK\x03\x04"u8))
+            throw new InvalidOperationException("Не удалось прочитать данные книги Excel.");
+        if (bytes.Length > FileLimit) throw new InvalidOperationException("Отчёт Excel превышает 16 МБ.");
+        return bytes;
     }
 
     private static FileStream OpenSyncFile(string path) => new(path, FileMode.Open, FileAccess.Read,

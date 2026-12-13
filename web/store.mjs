@@ -267,9 +267,7 @@ export function hostCall(action, data = {}) {
   });
 }
 
-export async function saveDownload(filename, text, mime = "application/json") {
-  if (hasHost) return hostCall("export", { filename, text });
-  const blob = new Blob([text], { type: mime });
+function downloadBlob(filename, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
@@ -279,4 +277,22 @@ export async function saveDownload(filename, text, mime = "application/json") {
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
   return true;
+}
+
+export async function saveDownload(filename, text, mime = "application/json") {
+  if (hasHost) return hostCall("export", { filename, text });
+  return downloadBlob(filename, new Blob([text], { type: mime }));
+}
+
+export async function saveWorkbook(filename, bytes) {
+  if (bytes.length > 16 * 1024 * 1024) throw new Error("Размер книги Excel превышает 16 МБ.");
+  if (!hasHost) return downloadBlob(filename, new Blob([bytes], {
+    type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+  }));
+  // Encode whole triples so padding appears only at the end of the last chunk.
+  const chunks = [];
+  const size = 3 * 8192;
+  for (let i = 0; i < bytes.length; i += size)
+    chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + size))));
+  return hostCall("exportXlsx", { filename, base64: chunks.join("") });
 }

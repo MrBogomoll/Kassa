@@ -8,6 +8,12 @@
 
 Команда `node tests/browser/pull-refresh.mjs` проверяет жест обновления на Android в Chromium, включая короткое вытягивание, отмену и ожидание синхронизации.
 
+## Проверка взносов и экспорта
+
+После сборки интерфейса запусти `node tests/browser/quick-payments.mjs` и `node tests/browser/export-xlsx.mjs` с тем же Chromium. Первый сценарий проверяет быстрый ввод, отмену и переключение месяцев. Второй проверяет передачу книги Excel в режиме Android и Windows, отмену сохранения, выбор примечаний и сохранность копии JSON. Для чтения книги тест использует стандартные модули Python.
+
+Команда `node --test tests/export-xlsx.test.mjs` проверяет пустые списки, зачёт переплат, списание долгов, освобождения и длинную историю без запуска браузера.
+
 ## Windows x64
 
 Установи .NET SDK версии, указанной в [global.json](global.json). Для сборки установщика скачай у Microsoft **WebView2 Evergreen Bootstrapper** и сохрани файл `MicrosoftEdgeWebview2Setup.exe`. Мастер установки использует его для установки WebView2 Runtime, если среды ещё нет на компьютере.
