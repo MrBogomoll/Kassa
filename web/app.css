@@ -451,18 +451,25 @@ body > #update-progress { position: fixed; top: 68px; right: 12px; z-index: 4; b
   .panel-head .filter { max-width: 136px; }
 }
 :root:has(dialog[open] .contribution-history) { overflow: hidden; }
-dialog[open]:has(.contribution-history), .dialog-content:has(> .contribution-history), .contribution-history {
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
+dialog:has(.contribution-history) { overflow: clip; }
+.dialog-content:has(> .contribution-history) { padding: 0; }
+/* The title, totals and rows share a single native scroll surface in every orientation. */
+.history-scroll {
+  --history-pad: 23px;
+  --pinned-height: 0px;
+  max-height: calc(100dvh - 28px);
+  overflow: auto; overscroll-behavior: contain; container-type: inline-size;
+  padding: 0 var(--history-pad) var(--history-pad);
+  scroll-padding-top: calc(var(--pinned-height) + 38px);
 }
-dialog:has(.contribution-history) { overflow: hidden; }
-.contribution-history { gap: 15px; }
-.contribution-history .contribution-totals { flex: none; }
-.history-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; container-type: inline-size; }
-.history-scroll:focus-visible { outline: 2px solid #49a896; outline-offset: 2px; }
+.history-scroll:focus-visible { outline: 2px solid #49a896; outline-offset: -2px; }
+.history-scroll .dialog-head { margin: 0; padding-block: var(--history-pad) 14px; top: 0; }
+.history-summary { padding-bottom: 15px; top: var(--title-height); }
+.pin-title .dialog-head, .pin-summary .history-summary {
+  position: sticky; left: var(--history-pad); z-index: 2; background: var(--panel);
+}
 .history-scroll > .hint { margin-bottom: 15px; }
-.history-scroll th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.history-scroll .list-table th { position: sticky; top: var(--pinned-height); background: var(--panel); z-index: 1; }
 .history-rows .list-table .history-payment { width: 45px; padding-right: 0; }
 .history-rows .list-table .button { min-height: 38px; }
 .history-rows kassa-rows .list-table { min-width: 0; table-layout: auto; }
@@ -487,9 +494,19 @@ dialog:has(.contribution-history) { overflow: hidden; }
 .contribution-totals { --metric-columns: 2; --metric-gap: 8px; }
 .contribution-totals .metric { padding: 12px 14px; box-shadow: none; }
 .contribution-totals .metric strong { margin-bottom: 0; }
+@media (max-width: 380px) {
+  .history-scroll { --history-pad: 15px; }
+}
 @media (max-height: 460px) {
-  dialog[open]:has(.contribution-history) { display: block; overflow-y: auto; }
-  .history-scroll { min-height: 8rem; }
+  .history-scroll { --history-pad: 12px; }
+  .history-scroll .dialog-head { align-items: center; padding-block: 8px; }
+  .history-summary { padding-bottom: 8px; }
+  .history-scroll .contribution-totals .metric {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 2px 8px; padding: 6px 12px;
+  }
+  .history-scroll .metric strong { margin: 0; }
+  .history-scroll > .hint { margin-bottom: 6px; }
 }
 
 .data-section { min-width: 0; }

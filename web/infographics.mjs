@@ -1,4 +1,6 @@
-import { categoryName, collectionPeriod, labelMonth, money, monthDetails, moveMonth } from "./model.mjs";
+import { categoryName, labelMonth, money, monthDetails, moveMonth } from "./model.mjs";
+import { localRosterDate } from "./membership.mjs";
+import { debtReport, mountDebtCharts } from "./debt-charts.mjs";
 
 const infMonthName = new Intl.DateTimeFormat("ru-RU", { month: "short", timeZone: "UTC" });
 const infAxisFormat = new Intl.NumberFormat("ru-RU", { notation: "compact", maximumFractionDigits: 2 });
@@ -359,19 +361,21 @@ function infographicMarkup(data) {
   return header + `<div class="metrics info-metrics">${infMetric("Собрано", data.received, range)}
     ${infMetric("Потрачено", data.spent, range)}
     ${infMetric("Остаток", data.balance, "На конец показанного периода", true)}</div>
-    <div class="info-charts">${infFlow(data)}${infBalance(data)}${infContribution(data)}${infCategories(data.categories)}</div>`;
+    <div class="info-charts">${infFlow(data)}${infBalance(data)}${infContribution(data)}${infCategories(data.categories)}</div>
+    <div class="debt-charts"></div>`;
 }
 
-// Keep only the selected period for each immutable ledger. The collection cycle
-// can change the figures without any edits to the list.
+// Roster membership can change on any day, even within a collection cycle.
 const chartViews = new WeakMap();
 export function prepareInfographics(state, year, notice, now = new Date()) {
-  const cycle = collectionPeriod(state, now);
+  const date = localRosterDate(now);
   let view = chartViews.get(state);
-  if (!view || view.year !== year || view.cycle !== cycle) {
+  if (!view || view.year !== year || view.date !== date) {
     const data = infData(state, year, now);
     const fragment = document.createElement("template");
     fragment.innerHTML = notice + infographicMarkup(data);
+    const debts = fragment.content.querySelector(".debt-charts");
+    if (debts) mountDebtCharts(debts, debtReport(state, data.selected, now));
     const details = fragment.content.querySelector(".info-table-details");
     function expandTable() {
       if (!details.open) return;
@@ -379,7 +383,7 @@ export function prepareInfographics(state, year, notice, now = new Date()) {
       details.removeEventListener("toggle", expandTable);
     }
     details?.addEventListener("toggle", expandTable);
-    view = { year, cycle, nodes: [...fragment.content.children], picker: fragment.content.querySelector(".info-year select") };
+    view = { year, date, nodes: [...fragment.content.children], picker: fragment.content.querySelector(".info-year select") };
     chartViews.set(state, view);
   }
   return view;

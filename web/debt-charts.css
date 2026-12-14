@@ -1,0 +1,161 @@
+.debt-charts {
+  container: debts / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 26px;
+  font-variant-numeric: tabular-nums;
+  /* These panels follow the main graphs. Skip offscreen layout during a tab swipe. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 1040px;
+}
+@container workspace (max-width: 760px) {
+  .debt-charts { contain-intrinsic-block-size: auto 1640px; }
+}
+.kd-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: center;
+  column-gap: 8px;
+}
+.kd-heading .eyebrow { grid-column: 1 / -1; margin: 0; }
+.kd-heading h2 { font-size: 28px; letter-spacing: -.03em; overflow-wrap: normal; }
+.kd-heading p { grid-column: 1 / -1; color: var(--muted); font-size: .93rem; }
+.kd-export { gap: 7px; min-height: 44px; min-width: 44px; -webkit-tap-highlight-color: transparent; }
+.kd-export[aria-busy=true] { cursor: progress; }
+.kd-title {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 8px; margin-bottom: 13px;
+}
+.kd-title h3, .kd-title strong { font-size: 20px; letter-spacing: -.02em; line-height: 1.24; }
+.kd-title strong { color: var(--accent); overflow-wrap: anywhere; }
+.kd-detail {
+  display: grid; align-items: center; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1.1fr);
+  gap: 12px; background: #123c38; color: white; font-size: 16px; font-weight: 600;
+  border-radius: 11px; padding: 10px 15px; line-height: 1.35; overflow-wrap: anywhere;
+}
+.kd-who { display: flex; gap: 10px; align-items: center; }
+.kd-face {
+  display: grid; place-items: center; flex: none; width: 35px; height: 35px;
+  background: #bbe1d9; color: #123c38; border-radius: 50%; font-size: 13px; font-weight: 700;
+}
+.kd-months, .kd-rub { border-left: 1px solid #ffffff40; padding: 3px 0 3px 18px; }
+.kd-charts { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 18px; margin-top: 16px; }
+.kd-charts h4 { margin: 0 0 8px; font-size: .94rem; font-weight: 600; color: var(--muted); }
+.kd-charts button { border: none; background: transparent; color: inherit; margin: 0; user-select: none; }
+.kd-charts button:focus-visible { outline-offset: -2px; }
+.kd-charts :is(button, .kd-donut, .kd-donut *) { -webkit-tap-highlight-color: transparent; touch-action: manipulation; }
+.kd-mobile { display: none; }
+
+/* An overflowing roster scrolls inside the plot, independently of tab navigation. */
+.kd-scroll { padding-top: 3px; }
+.kd-plot {
+  --kd-height: 172px;
+  --kd-min-column: 24px;
+  position: relative; margin-left: var(--kd-axis); font-size: 13px;
+  min-width: calc(var(--kd-count) * max(var(--kd-min-column), var(--kd-spacing) + 1.5px));
+  height: calc(var(--kd-height) + 116px);
+}
+.kd-scale, .kd-columns { position: absolute; inset: 24px 0 auto; height: var(--kd-height); }
+.kd-line { position: absolute; inset-inline: 0; height: 1px; background: var(--line); }
+.kd-line:first-child { background: #a4b9b6; }
+.kd-line span {
+  position: absolute; right: calc(100% + 6px); transform: translateY(-50%);
+  font-size: .8rem; color: var(--muted); white-space: nowrap;
+}
+.kd-columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.kd-bar { position: relative; padding: 0; min-width: 0; isolation: isolate; }
+.kd-bar[aria-pressed=true]::before {
+  content: ""; position: absolute; inset: -23px 2px 0; z-index: -1;
+  background: #e7f5f1; border-radius: 7px 7px 0 0;
+}
+.kd-fill, .kd-num { position: absolute; left: 50%; transform: translateX(-50%); }
+.kd-fill { width: 62%; max-width: 38px; height: var(--kd-value); bottom: 0; background: var(--kd-color); border-radius: 5px 5px 0 0; }
+.kd-num {
+  font-size: 13px; line-height: 1.2; bottom: calc(var(--kd-value) + 4px); font-weight: 500;
+  white-space: nowrap; background: var(--panel); padding-block: 1px; border-radius: 3px;
+}
+.kd-name {
+  position: absolute; top: calc(100% + 9px); right: 50%; max-width: 96px;
+  white-space: nowrap; text-overflow: ellipsis; overflow: hidden; font-size: 13px; line-height: 16px;
+  transform-origin: right center; transform: rotate(-66deg) translateX(6px);
+}
+.kd-bar:first-child .kd-name { max-width: 77px; }
+.kd-bar[aria-pressed=true] :is(.kd-num, .kd-name) { color: var(--accent); font-weight: 700; }
+.kd-bar[aria-pressed=true] .kd-num { background: #e7f5f1; }
+
+.kd-breakdown { padding-left: 18px; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+.kd-circle-row {
+  display: grid; flex: 1; align-items: center; gap: 12px;
+  grid-template-columns: minmax(0, 1.16fr) minmax(149px, 1fr);
+}
+.kd-donut {
+  display: grid; place-items: center; justify-self: center; width: 100%; max-width: 248px;
+  aspect-ratio: 1; container-type: inline-size; user-select: none;
+}
+.kd-donut svg, .kd-middle { grid-area: 1/1; display: block; width: 100%; min-width: 0; }
+.kd-slice { fill: var(--kd-color); cursor: pointer; transform-origin: center; }
+.kd-whole { fill: none; stroke: var(--kd-color); }
+.kd-on { transform: scale(1.055); }
+@media (prefers-reduced-motion: no-preference) {
+  .kd-slice { transition: transform .16s ease; }
+}
+.kd-middle {
+  text-align: center; pointer-events: none; width: 52%; color: var(--muted);
+  font-size: 13px; line-height: 1.3; z-index: 0;
+}
+.kd-middle b { display: block; font-size: clamp(14px, 11cqw, 26px); letter-spacing: -.04em; color: var(--ink); }
+.kd-middle span { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.kd-keys { min-width: 0; max-height: 280px; overflow-y: auto; }
+.kd-key {
+  display: grid; align-items: center; gap: 7px; grid-template-columns: 10px minmax(0, 1fr) auto;
+  width: 100%; min-height: 38px; border-radius: 7px; text-align: left;
+  font-size: .92rem; padding: 5px 7px; overflow-wrap: anywhere;
+}
+.kd-key[aria-pressed=true] { background: #e2f3ee; font-weight: 600; }
+.kd-dot { width: 10px; height: 10px; border-radius: 3px; background: var(--kd-color); }
+.kd-key span:nth-child(2) { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.kd-key span:last-child { white-space: nowrap; }
+@media (pointer: coarse) { .kd-key { min-height: 44px; } }
+
+@container debts (max-width: 850px) {
+  .kd-charts { gap: 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kd-breakdown { padding-left: 12px; }
+  .kd-circle-row { gap: 6px; }
+  .kd-key { padding-inline: 4px; gap: 5px; }
+}
+@container debts (max-width: 710px) {
+  .kd-charts { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .kd-breakdown { border-left: 0; border-top: 1px solid var(--line); padding: 14px 0 0; }
+  .kd-mobile { display: grid; margin: 2px 0 9px; }
+  .kd-detail { padding: 10px; gap: 8px; }
+  .kd-rub, .kd-months { padding-left: 10px; }
+  .kd-plot { --kd-height: 150px; }
+}
+@container debts (max-width: 515px) {
+  .kd-export { padding-inline: 10px; gap: 5px; }
+  .kd-extra { display: none; }
+  .kd-heading p { font-size: 13px; }
+  .kd-title h3, .kd-title strong { font-size: 18px; }
+  .kd-detail { display: flex; flex-wrap: wrap; gap: 2px 0; padding: 10px 10px 10px 56px; position: relative; }
+  .kd-who { flex-basis: 100%; }
+  .kd-face { position: absolute; top: 50%; left: 11px; transform: translateY(-50%); }
+  .kd-rub, .kd-months { padding: 0; border: 0; font-size: 14px; font-weight: 500; color: #bbe1d9; }
+  .kd-months::before { content: "·"; padding: 0 7px; }
+  .kd-detail.kd-mobile { display: flex; }
+  .kd-key { font-size: 13px; grid-template-columns: 8px minmax(0, 1fr) auto; gap: 5px; }
+  .kd-dot { width: 8px; height: 8px; }
+  .kd-circle-row { grid-template-columns: minmax(0, 1.2fr) minmax(136px, 1fr); gap: 5px; }
+}
+@container debts (max-width: 329px) {
+  .kd-plot { --kd-min-column: 22px; }
+  .kd-export { padding-inline: 6px; }
+  .kd-export > span { display: none; }
+  .kd-circle-row { grid-template-columns: minmax(0, 1fr) 132px; }
+  .kd-middle { font-size: 12px; }
+}
+@container debts (max-width: 302px) {
+  .debt-charts .panel { padding-inline: 10px; }
+  .kd-circle-row { grid-template-columns: minmax(0, 1fr); }
+  .kd-donut { max-width: 208px; }
+}

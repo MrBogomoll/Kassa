@@ -4,7 +4,7 @@ const xlsxXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const xlsxNamespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const xlsxRel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
-function xlsxEscape(value) {
+export function xlsxEscape(value) {
   return String(value).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g, "")
     .replace(/_x[0-9a-f]{4}_/gi, match => "_x005F_" + match.slice(1))
     .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
@@ -57,6 +57,11 @@ function* xlsxWorksheet(sheet, styles, rules) {
   }
   yield "</sheetData>";
   if (filter) yield `<autoFilter ref="B${filter[0]}:${last}${filter[1]}"/>`;
+  if (sheet.merges?.length) {
+    yield `<mergeCells count="${sheet.merges.length}">`;
+    for (const ref of sheet.merges) yield `<mergeCell ref="${xlsxEscape(ref)}"/>`;
+    yield "</mergeCells>";
+  }
   for (const [i, { range, formula, dxfId }] of rules.entries()) {
     yield `<conditionalFormatting sqref="${xlsxEscape(range)}"><cfRule type="expression" dxfId="${dxfId}" priority="${i + 1}" stopIfTrue="1"><formula>${xlsxEscape(formula)}</formula></cfRule></conditionalFormatting>`;
   }
@@ -68,8 +73,25 @@ function* xlsxWorksheet(sheet, styles, rules) {
     }
     yield "</dataValidations>";
   }
+  if (sheet.portrait) yield '<printOptions horizontalCentered="1"/>';
   yield '<pageMargins left="0.25" right="0.25" top="0.25" bottom="0.25" header="0.1" footer="0.1"/>';
-  yield `<pageSetup paperSize="9" orientation="landscape" fitToWidth="${sheet.repeatColumns ? 0 : 1}" fitToHeight="0"/></worksheet>`;
+  yield `<pageSetup paperSize="9" orientation="${sheet.portrait ? "portrait" : "landscape"}" fitToWidth="${sheet.repeatColumns ? 0 : 1}" fitToHeight="${sheet.singlePage ? 1 : 0}"/>`;
+  if (sheet.charts?.length) yield `<drawing xmlns:r="${xlsxRel}" r:id="rId1"/>`;
+  yield "</worksheet>";
+}
+
+// Drawings use zero-based addresses. The report supplies ordinary one-based
+// row/column coordinates for the top left and the exclusive bottom right.
+function xlsxDrawing(charts) {
+  const ns = "http://schemas.openxmlformats.org/drawingml/2006";
+  const anchor = ([col, row]) => `<xdr:col>${col-1}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>${row-1}</xdr:row><xdr:rowOff>0</xdr:rowOff>`;
+  return xlsxXml + `<xdr:wsDr xmlns:xdr="${ns}/spreadsheetDrawing" xmlns:a="${ns}/main" xmlns:r="${xlsxRel}" xmlns:c="${ns}/chart">` +
+    charts.map(({ from, to, name }, i) => `<xdr:twoCellAnchor>
+      <xdr:from>${anchor(from)}</xdr:from><xdr:to>${anchor(to)}</xdr:to>
+      <xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="${i+2}" name="${xlsxEscape(name)}"/><xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr>
+      <xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>
+      <a:graphic><a:graphicData uri="${ns}/chart"><c:chart r:id="rId${i+1}"/></a:graphicData></a:graphic>
+      </xdr:graphicFrame><xdr:clientData fPrintsWithSheet="1"/></xdr:twoCellAnchor>`).join("") + "</xdr:wsDr>";
 }
 
 // Keep inserted rows, theme colors and new cells consistent with the exported report.
@@ -226,9 +248,26 @@ export async function writeXlsx(sheets, definitions, precise) {
     items.map(([kind, path], i) => `<Relationship Id="rId${i+1}" Type="${xlsxRel}/${kind}" Target="${path}"/>`).join("") + "</Relationships>";
   const paths = sheets.map((_, i) => "worksheets/sheet" + (i + 1) + ".xml");
   const parts = [["workbook.xml", "sheet.main"], ["styles.xml", "styles"], ...paths.map(path => [path, "worksheet"])];
+  const drawings = [], drawingTypes = [];
+  let chartId = 0;
+  for (const [i, { charts }] of sheets.entries()) {
+    if (!charts?.length) continue;
+    const file = `drawing${i+1}.xml`;
+    drawings.push([`xl/worksheets/_rels/sheet${i+1}.xml.rels`, rels([["drawing", "../drawings/" + file]])],
+      ["xl/drawings/" + file, xlsxDrawing(charts)]);
+    drawingTypes.push(["drawings/" + file, "drawing"]);
+    const links = charts.map(({ xml }) => {
+      const path = `charts/chart${++chartId}.xml`;
+      drawings.push(["xl/" + path, xml]);
+      drawingTypes.push([path, "drawingml.chart"]);
+      return ["chart", "../" + path];
+    });
+    drawings.push(["xl/drawings/_rels/" + file + ".rels", rels(links)]);
+  }
   const types = xlsxXml + '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
     '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>' +
     '<Override PartName="/xl/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>' +
+    drawingTypes.map(([path, kind]) => `<Override PartName="/xl/${path}" ContentType="application/vnd.openxmlformats-officedocument.${kind}+xml"/>`).join("") +
     parts.map(([path, kind]) => `<Override PartName="/xl/${path}" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.${kind}+xml"/>`).join("") + "</Types>";
   const definedNames = sheets.map(xlsxDefinedNames).join("");
   const book = xlsxXml + `<workbook xmlns="${xlsxNamespace}" xmlns:r="${xlsxRel}"><bookViews><workbookView activeTab="0"/></bookViews><sheets>` +
@@ -239,6 +278,7 @@ export async function writeXlsx(sheets, definitions, precise) {
     ["xl/workbook.xml", book], ["xl/_rels/workbook.xml.rels", rels([...paths.map(p => ["worksheet", p]), ["styles", "styles.xml"], ["theme", "theme/theme1.xml"]])],
     ["xl/theme/theme1.xml", xlsxTheme()],
     ["xl/styles.xml", xlsxStyles(definitions, precise, dxfs)],
-    ...sheets.map((sheet, i) => ["xl/" + paths[i], xlsxWorksheet(sheet, styles, rules[i])])
+    ...sheets.map((sheet, i) => ["xl/" + paths[i], xlsxWorksheet(sheet, styles, rules[i])]),
+    ...drawings
   ]);
 }

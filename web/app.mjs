@@ -4,6 +4,8 @@ import { windowedList } from "./large-lists.mjs";
 import { checkStableRelease } from "./releases.mjs";
 import { importWorkbook } from "./xlsx.mjs";
 import { exportWorkbook } from "./report-xlsx.mjs";
+import { displayedDebtReport } from "./debt-charts.mjs";
+import { createDebtXlsx } from "./debt-xlsx.mjs";
 import { connectCatalog, connectDatabase, hasHost, hasWindowsHost, hostCall, saveDownload, saveWorkbook } from "./store.mjs";
 import { selectedValueButton, setupListPicker } from "./list-picker.mjs";
 import { cloudInstructions, cloudPickerFields, listFilename, preferredCloud, rememberCloud } from "./cloud-files.mjs";
@@ -677,6 +679,24 @@ function listManagement() {
     ${removed ? dataSection("trash", "Скрытые и удалённые (" + removedLists.length + ")", removed) : ""}</section>`;
 }
 
+async function exportDebts(_key, button) {
+  const report = displayedDebtReport(button);
+  const list = activeList;
+  if (!report || !list || button.disabled) return;
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  try {
+    const bytes = await createDebtXlsx({ ...report, listName: list.name });
+    if (activeList !== list || !main.contains(button)) return;
+    const period = report.year === "all" ? "всё-время" : report.year;
+    const filename = listFilename(list) + "-Долги-" + period + "-" + report.asOf + ".xlsx";
+    if (await saveWorkbook(filename, bytes)) message("Отчёт по долгам сохранён.");
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+}
+
 function exportExcelDialog() {
   const owner = database, list = activeList;
   openModal("Экспорт в Excel", `<p>В книгу «${safe(list.name)}» войдут все открытые месяцы, имена участников, их взносы, долги и расходы с описаниями.</p>
@@ -924,7 +944,7 @@ function refreshVisiblePeriod() {
   const liveRoster = page === "people" && !rosterDate && followCurrent;
   const summaryPage = page === "summary" || (page === "month" && allMonths);
   const liveSummary = summaryPage && participantSort.some(rule => rule.field === "membership" || rule.field === "rate");
-  const refreshMembership = (liveRoster || liveSummary) && displayedDay !== day;
+  const refreshMembership = (liveRoster || liveSummary || page === "infographics") && displayedDay !== day;
   displayedDay = day;
   if (!updateCollectionPeriod() && !refreshMembership) return;
   if (dialog.open) deferredRender = true;
@@ -984,10 +1004,11 @@ async function stepLedger(direction) {
 }
 
 function openModal(title, body, submitLabel, onSubmit, extra = "") {
-  const content = `<div class="dialog-head"><h2 id="modal-title">${safe(title)}</h2>${action("Закрыть", "close", "", "compact")}</div>`;
+  const head = `<div class="dialog-head"><h2 id="modal-title">${safe(title)}</h2>${action("Закрыть", "close", "", "compact")}</div>`;
   if (dialog.open) dialog.close();
-  modal.innerHTML = content + (onSubmit ? `<form class="dialog-form">${body}
-    <p class="form-error" role="alert" hidden></p><footer>${extra}${action("Отмена", "close")}<button class="button primary" type="submit">${safe(submitLabel)}</button></footer></form>` : body);
+  const content = onSubmit ? `<form class="dialog-form">${body}
+    <p class="form-error" role="alert" hidden></p><footer>${extra}${action("Отмена", "close")}<button class="button primary" type="submit">${safe(submitLabel)}</button></footer></form>` : body;
+  modal.innerHTML = typeof content === "function" ? content(head) : head + content;
   if (onSubmit) {
     const form = modal.querySelector("form");
     attachDraftHistory(form);
@@ -1215,29 +1236,48 @@ function returnPerson(id) {
 function history(id) {
   const person = state.items.person.get(id);
   if (!person) return;
-  openModal(person.name, `<div class="contribution-history" data-person="${safe(id)}">
-    <div class="contribution-totals" aria-live="polite"></div>
-    <p class="form-error" role="alert" hidden></p>
-    <div class="history-scroll" role="region" aria-label="История взносов по месяцам" tabindex="0">
-      <p class="hint">Взносы по всем открытым месяцам. Освобождения учтены в начислениях.</p>
-      <div class="history-rows"></div>
-    </div></div>`);
-  fillHistory(modal.querySelector(".contribution-history"));
+  openModal(person.name, head => `<div class="contribution-history history-scroll" data-person="${safe(id)}"
+      role="region" aria-label="История взносов по месяцам" tabindex="0">
+    ${head}
+    <div class="history-summary">
+      <div class="contribution-totals" aria-live="polite"></div>
+      <p class="form-error" role="alert" hidden></p>
+    </div>
+    <p class="hint">Взносы по всем открытым месяцам. Освобождения учтены в начислениях.</p>
+    <div class="history-rows"></div>
+  </div>`);
+  const view = modal.querySelector(".contribution-history");
+  fillHistory(view);
+
+  // Keep the table heading below the pinned content, even after rotation
+  // or a payment that changes the number of lines in the totals.
+  const title = view.querySelector(".dialog-head");
+  const summary = view.querySelector(".history-summary");
+  const sizes = new ResizeObserver(() => {
+    const available = view.clientHeight - 108; // Leave room for column headings and a payment row.
+    const titleHeight = title.offsetHeight;
+    const combined = titleHeight + summary.offsetHeight;
+    view.classList.toggle("pin-title", titleHeight <= available);
+    view.classList.toggle("pin-summary", combined <= available);
+    view.style.setProperty("--title-height", titleHeight + "px");
+    view.style.setProperty("--pinned-height", (combined <= available ? combined : titleHeight <= available ? titleHeight : 0) + "px");
+  });
+  for (const element of [view, title, summary]) sizes.observe(element, { box: "border-box" });
+  dialog.addEventListener("close", () => sizes.disconnect(), { once: true });
 }
 
 function fillHistory(view) {
   const item = totals(state).byPerson.get(view.dataset.person);
   const rows = [...(item?.history || [])].reverse();
   const head = '<thead><tr><th>Месяц</th><th class="numeric">Взнос</th><th class="numeric">Внесено</th><th class="numeric">Долг</th><th class="history-payment" aria-label="Внести остаток"></th></tr></thead>';
-  const scroll = view.querySelector(".history-scroll");
-  const top = scroll.scrollTop;
-  const list = scroll.querySelector("kassa-rows");
+  const top = view.scrollTop;
+  const list = view.querySelector("kassa-rows");
   view.querySelector(".contribution-totals").innerHTML = contributionTotals(item?.remaining ?? 0, item?.received ?? 0, "", item?.credit ?? 0);
   view.querySelector(".form-error").hidden = true;
   view.querySelector(".history-rows").innerHTML = rows.length ? windowedList(rows, entry => moneyRow(entry, true),
     { head, columns: 5, label: "История по месяцам" }) : empty("Истории взносов пока нет.");
-  if (list) scroll.querySelector("kassa-rows")?.restorePosition(list, top);
-  else scroll.scrollTop = top;
+  if (list) view.querySelector("kassa-rows")?.restorePosition(list, top);
+  else view.scrollTop = top;
 }
 
 function rateFields(from, amount, fixed = false) {
@@ -1605,6 +1645,7 @@ const actions = {
   },
   "pick-xlsx": () => excelInput.click(),
   "export-xlsx": exportExcelDialog,
+  "export-debts-xlsx": exportDebts,
   "pick-json": () => jsonInput.click(),
   export: async () => {
     const list = activeList;
