@@ -68,6 +68,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .ledger-history button:disabled { color: #91a6a6; opacity: .8; }
 .version { margin: 0 12px; color: #a0b6b5; font-size: .79rem; }
 .workspace { container: workspace / inline-size; min-width: 0; }
+/* Reserve horizontal page gestures for the app, including a second touch while
+   the panels are settling. Nested scroll containers keep their own pan axes. */
+.android-pull-refresh :is(.section-viewport, .list-bar) { touch-action: pan-y pinch-zoom; }
 .section-viewport:has(> :is(.swipe-preview, .tab-outgoing)) { position: relative; overflow: clip; min-height: var(--swipe-height); }
 .section-viewport[data-drag-side] {
   overflow-x: auto; overflow-y: hidden; overflow-anchor: none; overscroll-behavior-x: none;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { checkFastSwipes } from "./fast-swipes.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const html = await readFile(new URL("../../generated/index.html", import.meta.url));
@@ -258,6 +259,7 @@ try {
     await swipe(-110);
     assert.equal(await current(), key);
   }
+  assert.deepEqual(await page.evaluate(checkFastSwipes), []);
   // The second swipe can begin during the first one's landing animation.
   await nav("month").click();
   for (let n = 0; n < 2; n++) {
@@ -345,6 +347,7 @@ try {
   await nav("data").click();
   assert.equal(await animationSetting.isChecked(), false);
   assert.ok(await page.locator("#section-swipes").isChecked());
+  assert.deepEqual(await page.evaluate(checkFastSwipes), []);
   await nav("month").tap();
   assert.equal(await departing.count(), 0);
   assert.equal(await marker.evaluate(el => el.getAnimations().length), 0);

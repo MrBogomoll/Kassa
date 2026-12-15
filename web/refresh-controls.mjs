@@ -35,7 +35,45 @@ function setupTabHighlight(sections, motionAllowed) {
   return between;
 }
 
-// Leave ambiguous motion to native scrolling until the horizontal axis is clear.
+// WebView may deliver the first significant displacement only on touchend.
+// Use the same axis lock and the same motion history for moves and releases.
+export function sectionSwipeMotion(origin, time, width) {
+  const x = origin.clientX, y = origin.clientY;
+  const samples = [{ x, time }];
+  let lastFlickAt = -Infinity;
+  return {
+    id: origin.identifier, x, width, direction: 0, offset: 0,
+    update(point, now) {
+      const dx = point.clientX - x, dy = Math.abs(point.clientY - y);
+      if (!this.direction) {
+        if (dy >= 12 && dy > Math.abs(dx)) return false;
+        if (Math.abs(dx) >= 12 && Math.abs(dx) >= 1.65 * dy) this.direction = Math.sign(dx);
+      }
+      // Remember the flick through a brief deceleration. Its start may already
+      // be outside the velocity window by the time WebView reports the release.
+      if (Math.abs(point.clientX - samples.at(-1).x) >= 4) {
+        samples.push({ x: point.clientX, time: now });
+        while (samples.length > 2 && now - samples[0].time > 120) samples.shift();
+        const recent = (point.clientX - samples[0].x) * this.direction;
+        if (recent / Math.max(1, now - samples[0].time) >= .42) lastFlickAt = now;
+      }
+      return true;
+    },
+    shouldCommit(point, now) {
+      if (!this.direction) return false;
+      const distance = (point.clientX - x) * this.direction;
+      const last = samples.at(-1);
+      // A deliberate flick back cancels even if the finger is still past the threshold.
+      if (now - last.time <= 80 && samples.some(s => {
+        const back = (s.x - last.x) * this.direction;
+        return back >= 12 && back > .25 * (last.time - s.time);
+      })) return false;
+      const threshold = Math.min(88, Math.max(52, width * .18));
+      return distance >= threshold || (distance >= 40 && now - lastFlickAt <= 80);
+    }
+  };
+}
+
 export function setupSectionSwipes(main, enabled, fillSection, navigateToSection, animationsEnabled) {
   const sections = [...document.querySelectorAll('.navigation [data-action="nav"]')];
   const passive = { passive: true };
@@ -182,7 +220,8 @@ export function setupSectionSwipes(main, enabled, fillSection, navigateToSection
   const cancel = () => settle(false);
 
   document.addEventListener("touchstart", event => {
-    const inside = viewport.contains(event.target) || header.contains(event.target);
+    const inside = viewport.contains(event.target) || header.contains(event.target) ||
+      event.target.matches(".workspace, .shell");
     if (completeSlide && (inside || preview?.classList.contains("tab-outgoing"))) completeSlide();
     else if (start && event.touches.length > 1) return cancel();
     else clear();
@@ -191,33 +230,27 @@ export function setupSectionSwipes(main, enabled, fillSection, navigateToSection
         window.getSelection()?.isCollapsed === false) return;
     const point = event.touches[0];
     if (point.clientX < 24 || point.clientX > document.documentElement.clientWidth - 24) return;
-    start = { id: point.identifier, x: point.clientX, y: point.clientY, scroll: window.scrollY,
-      direction: 0,
-      width: viewport.clientWidth, offset: 0, samples: [{ x: point.clientX, time: event.timeStamp }] };
+    const section = sections.indexOf(activeSection());
+    if (section < 0) return;
+    start = sectionSwipeMotion(point, event.timeStamp, viewport.clientWidth);
+    start.section = section;
+    start.scroll = window.scrollY;
   }, passive);
-
-  function record(gesture, point, time) {
-    gesture.samples = gesture.samples.filter(sample => time - sample.time <= 120);
-    gesture.samples.push({ x: point.clientX, time });
-  }
 
   document.addEventListener("touchmove", event => {
     if (!start) return;
     const point = event.touches[0];
     if (event.defaultPrevented || event.touches.length !== 1 || point.identifier !== start.id ||
         (!start.direction && Math.abs(window.scrollY - start.scroll) > 2)) return cancel();
-    const dx = point.clientX - start.x, dy = Math.abs(point.clientY - start.y);
-    record(start, point, event.timeStamp);
-    if (!start.direction) {
-      if (dy >= 12 && dy > Math.abs(dx)) return cancel();
-      if (Math.abs(dx) < 12 || Math.abs(dx) < 1.65 * dy) return;
-      start.section = sections.findIndex(button => button.matches('[aria-current="page"]'));
-      if (start.section < 0) return cancel();
-      start.direction = Math.sign(dx);
-    }
+    if (!start.update(point, event.timeStamp)) return cancel();
+    if (!start.direction) return;
     const next = sections[start.section - start.direction];
-    if (next?.disabled || !event.cancelable || (!next && !motionAllowed())) return cancel();
+    if (next?.disabled || (!next && !motionAllowed())) return cancel();
+    // A batched, non-cancelable move still supplies coordinates. Let native
+    // scrolling win if it actually moves the page, otherwise decide on release.
+    if (!event.cancelable) return;
     event.preventDefault();
+    const dx = point.clientX - start.x;
     start.offset = start.direction * Math.min(start.width, Math.max(0, dx * start.direction));
     if (!next) trackEdge(start, point.clientY);
     else if (motionAllowed()) track(start, next);
@@ -225,19 +258,19 @@ export function setupSectionSwipes(main, enabled, fillSection, navigateToSection
 
   document.addEventListener("touchend", event => {
     const gesture = start;
-    if (!gesture?.direction || event.touches.length || !enabled() || document.querySelector("dialog[open]") ||
+    if (!gesture || event.defaultPrevented || event.touches.length || !enabled() || document.querySelector("dialog[open]") ||
         window.getSelection()?.isCollapsed === false || Math.abs(window.scrollY - gesture.scroll) > 2) return cancel();
     const point = event.changedTouches[0];
-    if (!point || point.identifier !== gesture.id) return cancel();
-    record(gesture, point, event.timeStamp);
-    const first = gesture.samples[0];
-    const distance = (point.clientX - gesture.x) * gesture.direction;
-    const recent = (point.clientX - first.x) * gesture.direction;
-    const speed = recent / Math.max(1, event.timeStamp - first.time);
-    const threshold = Math.min(88, Math.max(52, gesture.width * .18));
-    const flick = distance >= 40 && speed >= .42;
-    settle((distance >= threshold || flick) && !(recent <= -12 && speed < -.25));
-  }, passive);
+    if (!point || point.identifier !== gesture.id || !gesture.update(point, event.timeStamp) ||
+        !gesture.shouldCommit(point, event.timeStamp)) return cancel();
+    if (event.cancelable) event.preventDefault();
+    const next = sections[gesture.section - gesture.direction];
+    if (!preview && next && !next.disabled && !document.hidden && activeSection() === sections[gesture.section]) {
+      // No drag preview was painted. Start a normal transition and commit the
+      // destination immediately so another fast gesture starts on that page.
+      select(next);
+    } else settle(true);
+  }, { passive: false });
   window.addEventListener("scroll", () => {
     if (start?.direction && Math.abs(window.scrollY - start.scroll) > 2) cancel();
   }, passive);
